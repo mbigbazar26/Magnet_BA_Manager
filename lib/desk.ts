@@ -2,7 +2,7 @@ import { Prisma, type Template } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { db } from '@/lib/db';
 import { credentials, DeskError, graph, GraphError, setup } from './meta';
-import {CONSENT_STATES, eligibleContact, replyWords, type ConsentStatus} from './consent';
+import {BUILT_IN_OPT_IN, BUILT_IN_OPT_OUT, CONSENT_STATES, eligibleContact, replyWords, type ConsentStatus} from './consent';
 import { recordReachability, UNDELIVERABLE_CODE, UNREACHABLE_GROUP_KEY } from './whatsapp-reachability';
 
 type Input = Record<string, unknown>;
@@ -137,7 +137,9 @@ export async function saveConsentSettings(input:Input) {
   const acceptButton = input.acceptButton, declineButton = input.declineButton;
   if (![acceptButton,declineButton].every(index=>typeof index==='number' && Number.isInteger(index) && index>=0 && index<summary.quickReplies.length) || acceptButton===declineButton) throw new DeskError('Map different buttons to opted in and opted out.');
   const acceptWords = replyWords(input.acceptWords ?? []), declineWords = replyWords(input.declineWords ?? []);
-  if (acceptWords.some(word=>declineWords.includes(word) || ['stop','unsubscribe'].includes(word))) throw new DeskError('Opt-in and opt-out phrases must be different. STOP and UNSUBSCRIBE always opt out.');
+  if (declineWords.includes(BUILT_IN_OPT_IN) || acceptWords.some(word => declineWords.includes(word) || BUILT_IN_OPT_OUT.includes(word))) {
+    throw new DeskError('Opt-in and opt-out phrases must be different, including the built-in phrases.');
+  }
   const data={templateId,acceptButton:acceptButton as number,declineButton:declineButton as number,acceptWords,declineWords};
   await db.consentSettings.upsert({where:{id:'main'},create:{id:'main',...data},update:data});
 }

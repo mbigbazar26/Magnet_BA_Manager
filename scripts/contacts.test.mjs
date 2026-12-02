@@ -56,6 +56,11 @@ test('the existing No-first / Yes-second button order produces the correct conse
   assert.equal(decideReply('text','YES   PLEASE','',mapping),'OPTED_IN');
   assert.equal(decideReply('text','yes please tell me more','',mapping),null);
   assert.equal(decideReply('text','STOP','',null),'OPTED_OUT');
+  assert.equal(decideReply('text','UNSUBSCRIBE','',null),'OPTED_OUT');
+  assert.equal(decideReply('text','  YES,  SEND OFFERS  ','',mapping),'OPTED_IN');
+  assert.equal(decideReply('text','Yes, Send Offers','',null),null);
+  assert.equal(decideReply('text',' stop   promotions ','',null),'OPTED_OUT');
+  assert.equal(decideReply('text','Can you stop promotions next month?','',null),null);
   assert.equal(decideReply('text','yes','',null),null);
   assert.deepEqual(replyWords([' YES ', 'yes']),['yes']);
 });

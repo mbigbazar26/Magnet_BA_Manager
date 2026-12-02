@@ -178,6 +178,10 @@ test('contact import, sending eligibility and signed reply processing in a dispo
       assert.equal((await db.contact.findUniqueOrThrow({where:{id:recipient.id}})).consentStatus,'OPTED_OUT');
       assert.equal(await inAutomatic(recipient.id),0,'STOP removes membership');
       await expectConsentGroup(recipient.id,'OPTED_OUT');
+      await processCallbacks(event('in.built-in.yes','text',{body:'Yes, Send Offers'},at+43,undefined,current.metaId),'456');
+      await expectConsentGroup(recipient.id,'OPTED_IN');
+      await processCallbacks(event('in.stop.promotions','text',{body:'Stop Promotions'},at+44,undefined,''),'456');
+      await expectConsentGroup(recipient.id,'OPTED_OUT');
     });
     await t.test('the three automatic groups appear together, and opted-out or awaiting customers cannot receive offers',async()=>{
       const snapshot=await state();

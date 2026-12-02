@@ -1,6 +1,8 @@
 import {DeskError} from './meta';
 
 export const CONSENT_STATES = ['PENDING', 'OPTED_IN', 'OPTED_OUT'] as const;
+export const BUILT_IN_OPT_IN = 'yes, send offers';
+export const BUILT_IN_OPT_OUT = ['stop', 'unsubscribe', 'stop promotions'];
 export type ConsentStatus = typeof CONSENT_STATES[number];
 export type ReplyMapping = {acceptButton: number; declineButton: number; acceptLabel: string; declineLabel: string; acceptWords: string[]; declineWords: string[]};
 export function normalizeReply(value: string) { return value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('en'); }
@@ -23,7 +25,7 @@ export function replyMapping(raw: unknown): ReplyMapping | null {
 
 export function decideReply(type: string, body: string, payload: string, mapping: ReplyMapping | null, outgoingId?: string): ConsentStatus | null {
   const text = normalizeReply(body);
-  if (/^(stop|unsubscribe)$/.test(text)) return 'OPTED_OUT';
+  if (BUILT_IN_OPT_OUT.includes(text)) return 'OPTED_OUT';
   if (!mapping) return null;
   if (type === 'button' || type === 'interactive') {
     const parsed = /^desk_reply:([^:]+):(\d+)$/.exec(payload);
@@ -40,7 +42,7 @@ export function decideReply(type: string, body: string, payload: string, mapping
   }
   if (type === 'text') {
     if (mapping.declineWords.includes(text)) return 'OPTED_OUT';
-    if (mapping.acceptWords.includes(text)) return 'OPTED_IN';
+    if (text === BUILT_IN_OPT_IN || mapping.acceptWords.includes(text)) return 'OPTED_IN';
   }
   return null;
 }
