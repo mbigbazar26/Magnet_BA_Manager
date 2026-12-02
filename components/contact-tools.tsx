@@ -6,7 +6,7 @@ import type {ImportPreview} from '../lib/contact-import';
 const labels: Record<string,string> = {PENDING:'Awaiting response',OPTED_IN:'Opted in',OPTED_OUT:'Opted out'};
 export const consentLabel = (status: string) => labels[status] || 'Awaiting response';
 
-type Inspection = {headers:string[];sheets:string[];sheet:string};
+type Inspection = {headers:string[];sheets:string[];sheet:string;rowCount:number;columnCount:number};
 function findColumn(headers:string[], aliases:string[]) {
   return headers.findIndex(header=>aliases.includes(header.toLowerCase().replace(/[^a-z0-9]/g,'')));
 }
@@ -52,12 +52,14 @@ export function ContactImport({state,busy,refresh,close}:{state:DeskState;busy:b
     }catch(e){setError(e instanceof Error?e.message:'Import failed.');}finally{active.current=false;setWorking(false);}
   }
   const sample='data:text/csv;charset=utf-8,'+encodeURIComponent('name,phone\r\nExample Customer,+919876543210\r\nSecond Customer,+919876543211\r\n');
+  const columnsReady=nameColumn>=0&&phoneColumn>=0&&nameColumn!==phoneColumn;
   return <form className="panel form-card import-panel" onSubmit={submit}>
     <div className="card-head"><div><h2>Import contacts</h2><small>CSV or Excel (.xlsx), up to 5 MB and 5,000 contacts per file.</small></div><button type="button" className="quiet" onClick={close} disabled={working}>Close</button></div>
     <p>New contacts start as <strong>Awaiting response</strong>. Existing contacts keep their name, groups and consent choice. Selected groups are added to their memberships.</p>
     <a href={sample} download="contacts-example.csv">Download example CSV</a>
     <label>Contact file<input type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled={locked} onChange={e=>void inspect(e.target.files?.[0]||null)}/></label>
     {inspection&&<>
+      <div className="hint" role="status"><strong>Schema check</strong><ul><li>File structure passed: {inspection.rowCount} data rows and {inspection.columnCount} columns.</li><li>Header row detected: {inspection.headers.join(', ')}.</li><li>{columnsReady?'Name and phone columns are mapped separately.':'Choose different name and phone columns to continue.'}</li>{preview&&<li>{preview.valid>0?`${preview.valid} valid contacts are ready to import.`:'No valid contacts were found.'}</li>}</ul></div>
       {inspection.sheets.length>1&&<label>Worksheet<select value={inspection.sheet} disabled={locked} onChange={e=>void inspect(file,e.target.value)}>{inspection.sheets.map(sheet=><option key={sheet}>{sheet}</option>)}</select></label>}
       <div className="fields"><label>Name column<select value={nameColumn} disabled={locked} onChange={e=>{setNameColumn(Number(e.target.value));clearPreview();}}><option value={-1}>Choose a column</option>{inspection.headers.map((header,index)=><option value={index} key={index}>{header}</option>)}</select></label>
       <label>Phone column<select value={phoneColumn} disabled={locked} onChange={e=>{setPhoneColumn(Number(e.target.value));clearPreview();}}><option value={-1}>Choose a column</option>{inspection.headers.map((header,index)=><option value={index} key={index}>{header}</option>)}</select></label></div>
@@ -71,7 +73,7 @@ export function ContactImport({state,busy,refresh,close}:{state:DeskState;busy:b
       <div className="table-scroll"><table className="import-table"><caption>Preview: first {preview.rows.length} valid contacts</caption><thead><tr><th>Row</th><th>Name</th><th>Phone</th><th>Action</th></tr></thead><tbody>{preview.rows.map(row=><tr key={row.row}><td>{row.row}</td><td>{row.name}</td><td>{row.phone}</td><td>{row.existing?'Keep contact; add groups':'Create awaiting contact'}</td></tr>)}</tbody></table></div>
       {preview.errors.length>0&&<details><summary>Skipped rows ({preview.invalid+preview.duplicates})</summary><ul>{preview.errors.map(error=><li key={error.row}>Row {error.row}: {error.message}</li>)}</ul>{preview.invalid+preview.duplicates>preview.errors.length&&<small>Showing the first 100 row issues.</small>}</details>}
     </>}
-    <button className="primary" disabled={locked||!inspection||nameColumn<0||phoneColumn<0||nameColumn===phoneColumn||!!preview&&!preview.valid}>{working?'Working…':preview?`Import ${preview.valid} contacts`:'Preview import'}</button>
+    <button className="primary" disabled={locked||!inspection||!columnsReady||!!preview&&!preview.valid}>{working?'Working…':preview?`Import ${preview.valid} contacts`:'Check schema and preview'}</button>
   </form>;
 }
 

@@ -28,7 +28,10 @@ export async function POST(request: Request) {
     const mode = form.get('mode');
     if (mode !== 'inspect' && mode !== 'preview' && mode !== 'commit') throw new DeskError('Choose preview or import.');
     const table = await readContactFile(Buffer.from(await file.arrayBuffer()), file.name, String(form.get('sheet') || ''));
-    if (mode === 'inspect') return reply({headers: table.headers, sheets: table.sheets, sheet: table.sheet});
+    if (mode === 'inspect') return reply({
+      headers: table.headers, sheets: table.sheets, sheet: table.sheet,
+      rowCount: table.rows.length, columnCount: table.headers.length,
+    });
     const prepared = prepareImport(table, {nameColumn: form.get('nameColumn'), phoneColumn: form.get('phoneColumn'), countryCode: form.get('countryCode')});
     if (mode === 'preview') return reply(await previewImport(db, table, prepared));
     let groupIds: unknown;

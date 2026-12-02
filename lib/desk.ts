@@ -98,6 +98,12 @@ export async function contact(input: Input) {
   }
 }
 
+export async function deleteContact(input: Input) {
+  const id=field(input.id,'contact ID',64);
+  const removed=await db.contact.deleteMany({where:{id}});
+  if (!removed.count) throw new DeskError('This contact no longer exists. Refresh the address book.',404);
+}
+
 async function validateGroupIds(raw:unknown):Promise<string[]> {
   if (!Array.isArray(raw) || raw.length>100) throw new DeskError('Choose up to 100 contact groups.');
   const ids=[...new Set(raw.map(id=>field(id,'group ID',64)))];

@@ -22,7 +22,7 @@ test('contact import, sending eligibility and signed reply processing in a dispo
     assert.equal(migration.status,0,'Migrations must apply to an empty local test database.');
     const {db}=await import('../lib/db.ts');client=db;
     const {commitImport}=await import('../lib/contact-import.ts');
-    const {saveConsentSettings,send,sendGroup,contact,deleteGroup,state}=await import('../lib/desk.ts');
+    const {saveConsentSettings,send,sendGroup,contact,deleteContact,deleteGroup,state}=await import('../lib/desk.ts');
     const {processCallbacks}=await import('../lib/webhook.ts');
     const first=await db.contactGroup.create({data:{name:'Existing group'}});
     const second=await db.contactGroup.create({data:{name:'Imported group'}});
@@ -59,6 +59,21 @@ test('contact import, sending eligibility and signed reply processing in a dispo
       await db.contact.delete({where:{id:manual.id}});
     });
 
+    await t.test('deleting a contact removes consent and group records but keeps message history',async()=>{
+      await contact({name:'Delete me',phone:'+919876543215',consentStatus:'OPTED_IN',groupIds:[first.id]});
+      const doomed=await db.contact.findUniqueOrThrow({where:{phone:'+919876543215'}});
+      await contact({id:doomed.id,name:doomed.name,phone:doomed.phone,consentStatus:'OPTED_OUT',groupIds:[first.id]});
+      const message=await db.message.create({data:{phone:doomed.phone,direction:'IN',body:'Keep this history',status:'received'}});
+      assert.ok(await db.consentEvent.count({where:{contactId:doomed.id}}));
+      assert.ok(await db.contactGroupMembership.count({where:{contactId:doomed.id}}));
+      await deleteContact({id:doomed.id});
+      assert.equal(await db.contact.count({where:{id:doomed.id}}),0);
+      assert.equal(await db.consentEvent.count({where:{contactId:doomed.id}}),0);
+      assert.equal(await db.contactGroupMembership.count({where:{contactId:doomed.id}}),0);
+      assert.equal(await db.message.count({where:{id:message.id}}),1);
+      await assert.rejects(deleteContact({id:doomed.id}),/no longer exists/);
+    });
+
     await t.test('re-imports merge group membership without overwriting names or consent',async()=>{
       const saved=await commitImport(db,rows,[second.id,third.id]);
       assert.equal(saved.created,1);assert.equal(saved.existing,1);assert.equal(saved.memberships,4);
@@ -83,6 +98,8 @@ test('contact import, sending eligibility and signed reply processing in a dispo
       }
       assert.equal((await POST(request('preview',{cookie:''}))).status,401);
       assert.equal((await POST(request('preview',{origin:'https://attacker.example'}))).status,403);
+      const inspection=await POST(request('inspect'));assert.equal(inspection.status,200);
+      assert.deepEqual(await inspection.json(),{headers:['Customer','Other','Telephone'],sheets:[],sheet:'',rowCount:1,columnCount:3});
       const preview=await POST(request('preview'));assert.equal(preview.status,200);assert.equal((await preview.json()).newContacts,1);
       assert.equal(await db.contact.count({where:{phone:'+919876543218'}}),0);
       const commit=await POST(request('commit'));assert.equal(commit.status,200);assert.equal((await commit.json()).created,1);
