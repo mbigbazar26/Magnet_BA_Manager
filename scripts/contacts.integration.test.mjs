@@ -200,6 +200,62 @@ test('contact import, sending eligibility and signed reply processing in a dispo
       await assert.rejects(sendGroup({groupId:automatic.id,batchId:randomUUID(),templateId:template.id,parameters:[]}),/no eligible contacts/);
       assert.equal(graphCalls.length,before);
     });
+
+    await t.test('recipient delivery failures flag imported contacts until WhatsApp activity resumes', async () => {
+      const phone = '+919876543214';
+      await commitImport(db, [{ row: 2, name: 'Imported recipient', phone }], [first.id]);
+      const imported = await db.contact.findUniqueOrThrow({ where: { phone } });
+      const group = await db.contactGroup.findUniqueOrThrow({ where: { systemKey: 'WHATSAPP_UNREACHABLE' } });
+      const membership = () => db.contactGroupMembership.count({ where: { contactId: imported.id, groupId: group.id } });
+      const sendInitial = async () => {
+        const requestId = randomUUID();
+        await send({ contactId: imported.id, templateId: template.id, parameters: [], purpose: 'OPT_IN', requestId });
+        return db.message.findUniqueOrThrow({ where: { requestId } });
+      };
+      const status = (message, state, timestamp, code) => processCallbacks({
+        object: 'whatsapp_business_account',
+        entry: [{ changes: [{ field: 'messages', value: {
+          metadata: { phone_number_id: '456' },
+          statuses: [{ id: message.metaId, status: state, timestamp: String(timestamp), errors: code ? [{ code }] : [] }],
+        } }] }],
+      }, '456');
+
+      const limited = await sendInitial();
+      await status(limited, 'failed', at, 131049);
+      assert.equal(await membership(), 0);
+      const undeliverable = await sendInitial();
+      assert.equal(await membership(), 0, 'API acceptance alone does not update reachability');
+      await status(undeliverable, 'failed', at + 1, 131026);
+      await status(undeliverable, 'failed', at + 1, 131026);
+      assert.equal(await membership(), 1);
+      const flagged = await db.contact.findUniqueOrThrow({ where: { phone }, include: { groups: true } });
+      assert.equal(flagged.consentStatus, 'PENDING');
+      assert.ok(flagged.groups.some(m => m.groupId === first.id));
+      assert.ok(flagged.groups.some(m => m.groupId === awaiting.id));
+
+      const late = await sendInitial();
+      await status(undeliverable, 'delivered', at + 2);
+      await status(late, 'failed', at + 1, 131026);
+      assert.equal(await membership(), 0, 'older failures cannot reverse later delivery');
+      const current = await sendInitial();
+      await status(current, 'failed', at + 3, 131026);
+      assert.equal(await membership(), 1);
+      await processCallbacks(event('in.reachable.again', 'text', { body: 'Hello' }, at + 3, phone.slice(1), ''), '456');
+      assert.equal(await membership(), 0, 'an inbound message wins a timestamp tie');
+
+      const directPhone = '+919876543213';
+      await commitImport(db, [{ row: 2, name: 'Direct rejection', phone: directPhone }], []);
+      const direct = await db.contact.findUniqueOrThrow({ where: { phone: directPhone } });
+      const mockedFetch = globalThis.fetch;
+      try {
+        globalThis.fetch = async () => Response.json({ error: { code: 131026, message: 'Undeliverable' } }, { status: 400 });
+        await assert.rejects(send({ contactId: direct.id, templateId: template.id, parameters: [],
+          purpose: 'OPT_IN', requestId: randomUUID() }), /131026/);
+      } finally {
+        globalThis.fetch = mockedFetch;
+      }
+      assert.equal(await db.contactGroupMembership.count({ where: { contactId: direct.id, groupId: group.id } }), 1);
+    });
   } finally {
     globalThis.fetch=originalFetch;
     if(client)await client.$disconnect();

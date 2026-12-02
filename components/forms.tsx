@@ -36,6 +36,7 @@ export function ContactEditor({ contact, groups, run, busy, close }: {contact?:C
 export function GroupManager({groups,run,busy}:{groups:ContactGroup[];run:Action;busy:boolean}) {
   const [name,setName]=useState("");
   const automaticDetails:Record<string,string>={OPTED_IN:'Agreed to offers. Available for offer messages.',OPTED_OUT:'Declined or unsubscribed. Offer messages are blocked.',PENDING:'No consent choice yet. Available for the initial opt-in request.'};
+  automaticDetails.WHATSAPP_UNREACHABLE = 'Meta reported the message as undeliverable. A later delivery or incoming message clears this flag.';
   async function submit(e:FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if(await run("groups",{name},"Contact group created.")) setName("");

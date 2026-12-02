@@ -23,7 +23,7 @@ export function credentials() {
 }
 
 export class GraphError extends DeskError {
-  constructor(message: string, public uncertain: boolean) { super(message, 502); }
+  constructor(message: string, public uncertain: boolean, public code?: string) { super(message, 502); }
 }
 
 export async function graph<T>(path: string, body?: object): Promise<T> {
@@ -45,7 +45,9 @@ export async function graph<T>(path: string, body?: object): Promise<T> {
   const data = await response.json().catch(() => null);
   if (!response.ok || data?.error) {
     const detail = String(data?.error?.message || 'Request rejected.').replaceAll(token, '[redacted]').slice(0, 500);
-    throw new GraphError('Meta ' + (data?.error?.code ?? response.status) + ': ' + detail, response.status >= 500);
+    const errorCode = data?.error?.code;
+    const code = typeof errorCode === 'number' || typeof errorCode === 'string' ? String(errorCode) : undefined;
+    throw new GraphError('Meta ' + (code ?? response.status) + ': ' + detail, response.status >= 500, code);
   }
   if (!data) throw new GraphError('Meta returned an unreadable response.', true);
   return data as T;

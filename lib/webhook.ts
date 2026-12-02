@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { db } from "@/lib/db";
 import {decideReply, replyMapping} from './consent';
+import { recordReachability, UNDELIVERABLE_CODE } from './whatsapp-reachability';
 
 type RecordValue = Record<string, unknown>;
 
@@ -14,6 +15,12 @@ function records(value: unknown): RecordValue[] {
 
 function string(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+function eventDate(value: unknown): Date | null {
+  const seconds = typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN;
+  return Number.isSafeInteger(seconds) && seconds > 0 && seconds < 253402300800
+    ? new Date(seconds * 1000) : null;
 }
 
 export function signedByMeta(body: Buffer, header: string | null, appSecret: string) {
@@ -42,9 +49,7 @@ async function receive(message: RecordValue, contacts: RecordValue[]) {
   const body = messageBody(message);
   const profile = contacts.find(contact => contact.wa_id === number)?.profile;
   const name = string(record(profile).name).trim() || phone;
-  const seconds = Number(message.timestamp);
-  const createdAt = Number.isSafeInteger(seconds) && seconds > 0 && seconds < 253402300800
-    ? new Date(seconds * 1000) : new Date();
+  const createdAt = eventDate(message.timestamp) ?? new Date();
   const type = string(message.type);
   const payload = type === 'button' ? string(record(message.button).payload)
     : type === 'interactive' ? string(record(record(message.interactive).button_reply).id) : '';
@@ -61,6 +66,7 @@ async function receive(message: RecordValue, contacts: RecordValue[]) {
       create: { phone, name, consent: false },
       update: {},
     });
+    await recordReachability(tx, phone, true, createdAt);
     let outbound = payloadId || contextId ? await tx.message.findFirst({where:{phone,direction:'OUT',
       ...(payloadId ? {id:payloadId} : {metaId:contextId})}}) : null;
     if (outbound && contextId && outbound.metaId && outbound.metaId !== contextId) outbound = null;
@@ -108,13 +114,22 @@ async function updateStatus(event: RecordValue) {
   const failure = records(event.errors)[0] ?? {};
   const reason = string(record(failure.error_data).details) || string(failure.message) || string(failure.title);
   const error = status === "failed" ? [failure.code, reason].filter(Boolean).join(" Â· ") || "Meta reported a delivery failure." : null;
-  // Atomic predicate prevents older callbacks overwriting a later delivery receipt.
-  await db.message.updateMany({
-    where: {
-      direction: "OUT", status: { in: priorStates[status] },
-      OR: [{ metaId }, ...(localId ? [{ id: localId, metaId: null }] : [])],
-    },
-    data: { metaId, status, error },
+  const reachable = status === 'delivered' || status === 'read';
+  const undeliverable = status === 'failed' && String(failure.code) === UNDELIVERABLE_CODE;
+  await db.$transaction(async tx => {
+    // A late failure cannot overwrite a delivery receipt for the same message.
+    const messages = await tx.message.updateManyAndReturn({
+      where: {
+        direction: "OUT", status: { in: priorStates[status] },
+        OR: [{ metaId }, ...(localId ? [{ id: localId, metaId: null }] : [])],
+      },
+      data: { metaId, status, error },
+      select: { phone: true, createdAt: true },
+    });
+    if (!reachable && !undeliverable) return;
+    for (const message of messages) {
+      await recordReachability(tx, message.phone, reachable, eventDate(event.timestamp) ?? message.createdAt);
+    }
   });
 }
 

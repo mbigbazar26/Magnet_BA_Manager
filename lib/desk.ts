@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { db } from '@/lib/db';
 import { credentials, DeskError, graph, GraphError, setup } from './meta';
 import {CONSENT_STATES, eligibleContact, replyWords, type ConsentStatus} from './consent';
+import { recordReachability, UNDELIVERABLE_CODE, UNREACHABLE_GROUP_KEY } from './whatsapp-reachability';
 
 type Input = Record<string, unknown>;
 type Component = { type: string; format?: string; text?: string; buttons?: {type:string;text:string}[]; example?: { body_text?: string[][]; header_handle?: string[] } };
@@ -58,7 +59,7 @@ export async function state() {
   return {
     contacts:contacts.map(({groups:memberships,...c})=>({...c,groups:memberships.map(m=>m.group)})),
     groups:groups.map(({_count,...g})=>({...g,contactCount:_count.contacts})).sort((a,b)=>{
-      const order=['OPTED_IN','OPTED_OUT','PENDING'];
+      const order=['OPTED_IN','OPTED_OUT','PENDING',UNREACHABLE_GROUP_KEY];
       const rank=(key:string|null)=>key&&order.includes(key)?order.indexOf(key):order.length;
       return rank(a.systemKey)-rank(b.systemKey)||a.name.localeCompare(b.name);
     }),
@@ -108,7 +109,7 @@ async function validateGroupIds(raw:unknown):Promise<string[]> {
   if (!Array.isArray(raw) || raw.length>100) throw new DeskError('Choose up to 100 contact groups.');
   const ids=[...new Set(raw.map(id=>field(id,'group ID',64)))];
   if (ids.length!==raw.length) throw new DeskError('A contact group was selected more than once.');
-  if (ids.length && (await db.contactGroup.count({where:{id:{in:ids},systemKey:null}}))!==ids.length) throw new DeskError('Choose existing custom groups. Automatic groups follow the contact\'s consent status.',400);
+  if (ids.length && (await db.contactGroup.count({where:{id:{in:ids},systemKey:null}}))!==ids.length) throw new DeskError('Choose existing custom groups. The desk manages automatic groups.',400);
   return ids;
 }
 
@@ -121,7 +122,7 @@ export async function createGroup(input:Input) {
 export async function deleteGroup(input:Input) {
   const id=field(input.id,'group ID',64);
   const removed = await db.contactGroup.deleteMany({where:{id,systemKey:null}});
-  if (!removed.count) throw new DeskError('Automatic groups are managed by consent and cannot be deleted. Refresh if this custom group was already removed.',409);
+  if (!removed.count) throw new DeskError('Automatic groups cannot be deleted. Refresh if this custom group was already removed.',409);
 }
 
 export async function saveConsentSettings(input:Input) {
@@ -242,7 +243,15 @@ export async function send(input: Input) {
     const uncertain = !(e instanceof GraphError) || e.uncertain;
     const reason = e instanceof DeskError ? e.message : 'Submission could not be confirmed.';
     const error = uncertain ? reason + ' Check delivery before sending again.' : reason;
-    await db.message.updateMany({where:{id:outbound.id,status:'submitting'},data:{status:uncertain?'unknown':'failed',error}});
+    await db.$transaction(async tx => {
+      const updated = await tx.message.updateMany({
+        where: { id: outbound.id, status: 'submitting' },
+        data: { status: uncertain ? 'unknown' : 'failed', error },
+      });
+      if (updated.count && e instanceof GraphError && !e.uncertain && e.code === UNDELIVERABLE_CODE) {
+        await recordReachability(tx, outbound.phone, false, outbound.createdAt);
+      }
+    });
     throw new DeskError(error,502);
   }
   // A webhook may already have advanced the status before the HTTP response arrived.
