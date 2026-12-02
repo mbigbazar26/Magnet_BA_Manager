@@ -84,7 +84,6 @@ export default function Dashboard(){
     {state&&view==="Contacts"&&<>
       {edit&&<ContactEditor key={edit==="new"?"new":edit.id} contact={edit==="new"?undefined:edit} groups={state.groups} run={run} busy={busy} close={()=>setEdit(null)}/>}
       {importing&&<ContactImport state={state} busy={busy} refresh={refresh} close={()=>setImporting(false)}/>}
-      <ConsentConfiguration key={JSON.stringify(state.consentSettings)} state={state} run={run} busy={busy}/>
       <div className="consent-tabs" role="group" aria-label="Filter contacts by offers consent">
         {[['all','All contacts'],['PENDING','Awaiting response'],['OPTED_IN','Opted in'],['OPTED_OUT','Opted out']].map(([status,label])=><button key={status} className={'secondary '+(consentFilter===status?'selected':'')} aria-pressed={consentFilter===status} onClick={()=>setConsentFilter(status)}>{label} <span>{state.contacts.filter(c=>status==='all'||c.consentStatus===status).length}</span></button>)}
       </div>
@@ -92,7 +91,24 @@ export default function Dashboard(){
       <section className="panel"><div className="toolbar"><h2>Address book <small>({book.length})</small></h2><select aria-label="Filter contacts by group" value={groupFilter} onChange={e=>setGroupFilter(e.target.value)}><option value="all">All groups</option>{state.groups.map(group=><option key={group.id} value={group.id}>{group.name}</option>)}</select><input aria-label="Search contacts" placeholder="Search name or phone" value={query} onChange={e=>setQuery(e.target.value)}/></div>
       {book.length?<ul className="items">{book.map(c=><li key={c.id}><span className="avatar">{avatar(c.name)}</span><div className="list-main"><strong>{c.name}</strong><small>{c.phone}</small>{c.consentUpdatedAt&&<small>Consent updated {dateTime(c.consentUpdatedAt)}</small>}{c.groups.length>0&&<div className="group-tags">{c.groups.map(g=><span key={g.id}>{g.name}</span>)}</div>}</div><Badge status={consentLabel(c.consentStatus)}/><div className="actions"><button className="quiet" disabled={busy} onClick={()=>{setEdit(c);setImporting(false);}}>Edit</button><button className="quiet" disabled={busy} onClick={()=>{if(window.confirm(`Permanently delete ${c.name} (${c.phone})? Their group memberships and consent history will be removed. Message history will remain.`))void run("delete-contact",{id:c.id},"Contact deleted.").then(removed=>{if(removed&&edit!=="new"&&edit?.id===c.id)setEdit(null);});}}>Delete</button></div></li>)}</ul>:<Empty title={state.contacts.length?'No matching contacts':'Your address book is empty'} details="Import a CSV or Excel file, add a contact, or change the filters."/>}</section>
     </>}
-    {state&&view==="Templates"&&<>{creating&&<TemplateEditor run={run} busy={busy} close={()=>setCreating(false)}/>}<section className="panel"><div className="card-head"><h2>Template library</h2><small>{state.templates.length} total</small></div>{state.templates.length?<ul className="items">{state.templates.map(t=><li key={t.id}><span className="avatar tile">▤</span><div className="list-main"><strong>{t.name}</strong><small>{t.language} · {t.category.toLowerCase()}{!t.supported?" · Unsupported format":""}</small><p className="message-text">{t.body}</p></div><Badge status={t.status}/></li>)}</ul>:<Empty title="No templates in the local library" details="Sync templates from Meta or create one for review."/>}</section></>}
+    {state && view === "Templates" && <>
+      {creating && <TemplateEditor run={run} busy={busy} close={() => setCreating(false)} />}
+      <ConsentConfiguration key={JSON.stringify(state.consentSettings)} state={state} run={run} busy={busy} />
+      <section className="panel">
+        <div className="card-head"><h2>Template library</h2><small>{state.templates.length} total</small></div>
+        {state.templates.length ? <ul className="items">
+          {state.templates.map(t => <li key={t.id}>
+            <span className="avatar tile">▤</span>
+            <div className="list-main">
+              <strong>{t.name}</strong>
+              <small>{t.language} · {t.category.toLowerCase()}{!t.supported && " · Unsupported format"}</small>
+              <p className="message-text">{t.body}</p>
+            </div>
+            <Badge status={t.status} />
+          </li>)}
+        </ul> : <Empty title="No templates in the local library" details="Sync templates from Meta or create one for review." />}
+      </section>
+    </>}
     {state&&view==="Compose"&&<Compose state={state} run={run} busy={busy} go={go}/>}
     {state&&view==="Setup"&&<SetupPanel state={state} run={run} busy={busy}/>}
     </main></div>;

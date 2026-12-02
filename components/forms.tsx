@@ -112,7 +112,7 @@ export function Compose({state,run,busy,go}:{state:DeskState;run:Action;busy:boo
   return <div className="compose-grid"><form onSubmit={submit} className="panel form-card">
     <div className="card-head"><h2>Message details</h2></div>
     <label>Message purpose<select value={purpose} disabled={busy||sent} onChange={e=>{const next=e.target.value as 'STANDARD'|'OPT_IN';setPurpose(next);reset();setContact('');setGroup('');setTemplate(next==='OPT_IN'?state.consentSettings?.templateId||'':'');setParams([]);setImage(null);}}><option value="STANDARD">Offers / normal template (opted-in contacts)</option><option value="OPT_IN">Initial opt-in request (before offers consent)</option></select></label>
-    {purpose==='OPT_IN'&&<div className="hint">Only the initial template configured in Contacts can be sent in this mode. Awaiting contacts can receive it before opting in; contacts who explicitly opted out are skipped. Use contacts who have agreed to be contacted.</div>}
+    {purpose==='OPT_IN'&&<div className="hint">This mode uses the initial opt-in template configured in Templates. Awaiting contacts can receive it before opting in; contacts who explicitly opted out are skipped. Use contacts who have agreed to be contacted.</div>}
     {!configured&&<div className="hint">Connect your Meta account to send. <button className="link" type="button" onClick={()=>go("Setup")}>Open setup</button></div>}
     <label>Send to<select value={recipientType} onChange={e=>{reset();setRecipientType(e.target.value as "contact"|"group");setContact("");setGroup("");}} disabled={busy||sent}><option value="contact">One contact</option><option value="group">A contact group</option></select></label>
     {recipientType==="contact"?<>
@@ -127,7 +127,10 @@ export function Compose({state,run,busy,go}:{state:DeskState;run:Action;busy:boo
     <label>Approved template<select value={templateId} onChange={e=>{reset();setTemplate(e.target.value);setParams([]);}} disabled={busy||sent}><option value="">Choose a template</option>{templates.map(t=><option key={t.id} value={t.id}>{t.name} · {t.language}</option>)}</select></label>
     {template?.imageHeader&&<label>Message image<input type="file" accept="image/jpeg,image/png" disabled={busy||uploading||sent} onChange={e=>{reset();setImage(e.target.files?.[0]||null);}} required /><small>Choose a JPEG or PNG image under 5 MB.</small></label>}
     {uploadError&&<p role="alert" className="error-text">{uploadError}</p>}
-    {!templates.length&&<small>{purpose==='OPT_IN'?'Configure an approved initial template and its reply rules in Contacts.':'Sync or create an approved template.'} <button type="button" className="link" onClick={()=>go(purpose==='OPT_IN'?'Contacts':'Templates')}>Open {purpose==='OPT_IN'?'Contacts':'Templates'} →</button></small>}
+    {!templates.length && <small>
+      {purpose === 'OPT_IN' ? 'Configure an approved initial template and its reply rules in Templates.' : 'Sync or create an approved template.'}{' '}
+      <button type="button" className="link" onClick={() => go('Templates')}>Open Templates →</button>
+    </small>}
     {values.map((v,i)=><label key={i}>Field {i+1}<input value={v} disabled={busy||sent} onChange={e=>{reset();setParams(values.map((s,j)=>j===i?e.target.value:s));}} required /></label>)}
     {reviewed&&!sent&&<div className="hint">{recipientType==="contact"?<>Send this WhatsApp message to <strong>{contact?.name}</strong> at {contact?.phone}?</>:<>Send this WhatsApp message to <strong>{eligibleGroupMembers.length} {purpose==='OPT_IN'?'eligible':'opted-in'} contacts</strong> in “{group?.name}”?</>}</div>}
     {sent?<button type="button" className="primary" onClick={()=>go("Messages")}>View message history →</button>:<button className="primary" disabled={busy||uploading||!ready}>{busy||uploading?"Working…":reviewed?"Confirm and send":"Review message"}</button>}

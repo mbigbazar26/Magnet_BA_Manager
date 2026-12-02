@@ -30,7 +30,7 @@ A Yes reply moves the customer to Opted-in customers; a No reply, STOP or UNSUBS
 
 In **Compose > A contact group**, select **Opted-in customers** to reach everyone currently opted in with one approved template. Select **Awaiting response** with the **Initial opt-in request** purpose for the configured initial template. Opted-out customers are excluded from sends. Each send rechecks consent, including if a customer opts out during a group campaign. The groups update through a PostgreSQL trigger in the same transaction as the consent change, so this works for webhook replies, manual updates and future import paths. Deployment applies `20261127010000_automatic_opted_in_group` and `20261127020000_automatic_consent_groups`; local and hosted databases each need these migrations.
 
-Under **Initial opt-in message and reply rules**, select the existing approved initial template and map its reply buttons. For `offers_optin_template` in Malayalam, the mapping is:
+In **Templates → Initial opt-in message and reply rules**, select the existing approved initial template and map its reply buttons. For `offers_optin_template` in Malayalam, the mapping is:
 
 - Button 1, **I would not like to receive offers**: **Opted out**.
 - Button 2, **I would like to receive offers**: **Opted in**.

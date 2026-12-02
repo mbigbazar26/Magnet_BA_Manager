@@ -213,7 +213,7 @@ export async function send(input: Input) {
   if (purpose === 'OPT_IN') {
     const settings = await db.consentSettings.findUnique({where:{id:'main'}});
     if (!settings || settings.templateId !== t.id || settings.acceptButton === null || settings.declineButton === null
-      || !summary.quickReplies[settings.acceptButton] || !summary.quickReplies[settings.declineButton]) throw new DeskError('Configure this initial template and its reply buttons in Contacts first.',409);
+      || !summary.quickReplies[settings.acceptButton] || !summary.quickReplies[settings.declineButton]) throw new DeskError('Configure this initial template and its reply buttons in Templates first.',409);
     consentRequest = {acceptButton:settings.acceptButton,declineButton:settings.declineButton,acceptLabel:summary.quickReplies[settings.acceptButton],declineLabel:summary.quickReplies[settings.declineButton],acceptWords:settings.acceptWords,declineWords:settings.declineWords};
   }
   const parameters = values(input.parameters ?? [],summary.parameters);
