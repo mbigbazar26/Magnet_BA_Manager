@@ -134,6 +134,21 @@ export function Compose({state,run,busy,go}:{state:DeskState;run:Action;busy:boo
     {values.map((v,i)=><label key={i}>Field {i+1}<input value={v} disabled={busy||sent} onChange={e=>{reset();setParams(values.map((s,j)=>j===i?e.target.value:s));}} required /></label>)}
     {reviewed&&!sent&&<div className="hint">{recipientType==="contact"?<>Send this WhatsApp message to <strong>{contact?.name}</strong> at {contact?.phone}?</>:<>Send this WhatsApp message to <strong>{eligibleGroupMembers.length} {purpose==='OPT_IN'?'eligible':'opted-in'} contacts</strong> in “{group?.name}”?</>}</div>}
     {sent?<button type="button" className="primary" onClick={()=>go("Messages")}>View message history →</button>:<button className="primary" disabled={busy||uploading||!ready}>{busy||uploading?"Working…":reviewed?"Confirm and send":"Review message"}</button>}
-  </form><aside className="panel preview-panel"><h2>Message preview</h2><div className="preview-chat"><div className="conversation-label"><span className="brand-mark mini">B</span>Mancherikalam BigBazar</div><div className="chat-bubble">{template?.imageHeader&&imagePreview&&<img src={imagePreview} alt="Selected message header" style={{display:"block",maxWidth:"100%",maxHeight:240,marginBottom:10}}/>}{preview||"Select a template to preview the message here."}{template?.footer&&<small style={{display:"block",marginTop:10}}>{template.footer}</small>}</div>{!!template?.quickReplies.length&&<div aria-label="Customer reply choices" style={{display:"grid",gap:6,marginTop:10}}>{template.quickReplies.map((text,index)=><div className="secondary" style={{textAlign:"center",overflowWrap:"anywhere"}} key={index}>{text}</div>)}</div>}</div>{template&&<small>{template.name} · {template.language}</small>}</aside></div>;
+  </form>
+  <aside className="panel preview-panel">
+    <h2>Message preview</h2>
+    <div className="preview-chat">
+      <div className="conversation-label"><span className="brand-mark mini">B</span>Mancherikalam BigBazar</div>
+      <div className="chat-bubble">
+        {template?.imageHeader && imagePreview && <img src={imagePreview} alt="Selected message header" style={{display:"block",maxWidth:"100%",maxHeight:240,marginBottom:10}} />}
+        {preview || "Select a template to preview the message here."}
+        {template?.footer && <small style={{display:"block",marginTop:10}}>{template.footer}</small>}
+      </div>
+      {!!template?.buttons.length && <div aria-label="Template buttons" style={{display:"grid",gap:6,marginTop:10}}>
+        {template.buttons.map(({ text }, index) => <div className="secondary" style={{textAlign:"center",overflowWrap:"anywhere"}} key={index}>{text}</div>)}
+      </div>}
+    </div>
+    {template && <small>{template.name} · {template.language}</small>}
+  </aside></div>;
 }
 

@@ -2,11 +2,12 @@ import { Prisma, type Template } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { db } from '@/lib/db';
 import { credentials, DeskError, graph, GraphError, setup } from './meta';
-import {BUILT_IN_OPT_IN, BUILT_IN_OPT_OUT, CONSENT_STATES, eligibleContact, replyWords, type ConsentStatus} from './consent';
+import {BUILT_IN_OPT_IN, BUILT_IN_OPT_OUT, CONSENT_STATES, eligibleContact, indexedQuickReplies, replyWords, type ConsentStatus} from './consent';
 import { recordReachability, UNDELIVERABLE_CODE, UNREACHABLE_GROUP_KEY } from './whatsapp-reachability';
 
 type Input = Record<string, unknown>;
-type Component = { type: string; format?: string; text?: string; buttons?: {type:string;text:string}[]; example?: { body_text?: string[][]; header_handle?: string[] } };
+type TemplateButton = { type: string; text: string; url?: string };
+type Component = { type: string; format?: string; text?: string; buttons?: TemplateButton[]; example?: { body_text?: string[][]; header_handle?: string[] } };
 type MetaTemplate = { id: string; name: string; language: string; category: string; status: string; components: Component[] };
 
 function field(value: unknown, label: string, max = 256): string {
@@ -30,22 +31,35 @@ function parameterCount(body: string): number {
   return [...slots].every(n => n <= slots.size) ? slots.size : -1;
 }
 
+function isSupportedButton(button: TemplateButton) {
+  if (typeof button.text !== 'string' || !button.text.trim()) return false;
+  if (button.type === 'QUICK_REPLY') return true;
+  return button.type === 'URL' && typeof button.url === 'string'
+    && /^https?:\/\//i.test(button.url) && !/[{}]/.test(button.url) && URL.canParse(button.url);
+}
+
 function summarize(t: Template) {
   const parameters = parameterCount(t.body);
   const components = t.components as unknown as Component[];
   const imageHeader = components.some(c=>c.type==='HEADER' && c.format==='IMAGE');
   const buttonComponents=components.filter(c=>c.type==='BUTTONS');
-  const quickReplies=buttonComponents.flatMap(c=>c.buttons??[]);
+  const buttons = buttonComponents.flatMap(c => c.buttons ?? []);
+  const quickReplyButtons = indexedQuickReplies(buttons);
   const footer=components.find(c=>c.type==='FOOTER')?.text || '';
   const supported = parameters >= 0 && !!t.body
     && components.filter(c=>c.type==='BODY').length===1
     && components.filter(c=>c.type==='HEADER').length<=1
     && components.filter(c=>c.type==='FOOTER').length<=1
     && buttonComponents.length<=1
-    && (!buttonComponents.length || quickReplies.length>0 && quickReplies.length<=10)
-    && quickReplies.every(b=>b.type==='QUICK_REPLY' && typeof b.text==='string' && !!b.text)
+    && (!buttonComponents.length || buttons.length > 0 && buttons.length <= 10)
+    && buttons.every(isSupportedButton)
     && components.every(c=>c.type==='BODY' || c.type==='BUTTONS' || (c.type==='HEADER' && c.format==='IMAGE') || (c.type==='FOOTER' && !!c.text && !/[{}]/.test(c.text)));
-  return { id:t.id, name:t.name, language:t.language, category:t.category, body:t.body, status:t.status, parameters, supported, imageHeader, quickReplies:quickReplies.map(b=>b.text),footer };
+  return {
+    id: t.id, name: t.name, language: t.language, category: t.category, body: t.body, status: t.status,
+    parameters, supported, imageHeader, footer, quickReplyButtons,
+    quickReplies: quickReplyButtons.map(button => button.text),
+    buttons: buttons.map(({ type, text }) => ({ type, text })),
+  };
 }
 
 export async function state() {
@@ -214,9 +228,15 @@ export async function send(input: Input) {
   let consentRequest: Prisma.InputJsonObject | undefined;
   if (purpose === 'OPT_IN') {
     const settings = await db.consentSettings.findUnique({where:{id:'main'}});
-    if (!settings || settings.templateId !== t.id || settings.acceptButton === null || settings.declineButton === null
-      || !summary.quickReplies[settings.acceptButton] || !summary.quickReplies[settings.declineButton]) throw new DeskError('Configure this initial template and its reply buttons in Templates first.',409);
-    consentRequest = {acceptButton:settings.acceptButton,declineButton:settings.declineButton,acceptLabel:summary.quickReplies[settings.acceptButton],declineLabel:summary.quickReplies[settings.declineButton],acceptWords:settings.acceptWords,declineWords:settings.declineWords};
+    const accept = summary.quickReplyButtons[settings?.acceptButton ?? -1];
+    const decline = summary.quickReplyButtons[settings?.declineButton ?? -1];
+    if (!settings || settings.templateId !== t.id || !accept || !decline) {
+      throw new DeskError('Configure this initial template and its reply buttons in Templates first.',409);
+    }
+    consentRequest = {
+      acceptButton: accept.index, declineButton: decline.index, acceptLabel: accept.text, declineLabel: decline.text,
+      acceptWords: settings.acceptWords, declineWords: settings.declineWords,
+    };
   }
   const parameters = values(input.parameters ?? [],summary.parameters);
   const imageId = summary.imageHeader ? field(input.imageId,'image media ID',64) : '';
@@ -233,10 +253,11 @@ export async function send(input: Input) {
     const result = await graph<{messages?:{id:string}[]}>(config.phoneNumberId + '/messages', {
       messaging_product:'whatsapp', recipient_type:'individual', to:recipient.phone.slice(1),
       biz_opaque_callback_data:outbound.id, type:'template',
-      template:{name:t.name, language:{code:t.language}, ...((parameters.length || imageId || summary.quickReplies.length) ? {components:[
+      template:{name:t.name, language:{code:t.language}, ...((parameters.length || imageId || summary.quickReplyButtons.length) ? {components:[
         ...(imageId ? [{type:'header',parameters:[{type:'image',image:{id:imageId}}]}] : []),
         ...(parameters.length ? [{type:'body', parameters:parameters.map(text=>({type:'text',text}))}] : []),
-        ...summary.quickReplies.map((_,index)=>({type:'button',sub_type:'quick_reply',index:String(index),parameters:[{type:'payload',payload:'desk_reply:'+outbound.id+':'+index}]})),
+        // Meta supplies the fixed links from the approved template.
+        ...summary.quickReplyButtons.map(({index})=>({type:'button',sub_type:'quick_reply',index:String(index),parameters:[{type:'payload',payload:'desk_reply:'+outbound.id+':'+index}]})),
       ]} : {})},
     });
     if (!result.messages?.[0]?.id) throw new GraphError('Meta did not return a message ID.',true);

@@ -7,6 +7,12 @@ export type ConsentStatus = typeof CONSENT_STATES[number];
 export type ReplyMapping = {acceptButton: number; declineButton: number; acceptLabel: string; declineLabel: string; acceptWords: string[]; declineWords: string[]};
 export function normalizeReply(value: string) { return value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('en'); }
 
+export function indexedQuickReplies(buttons: readonly { type: string; text: string }[]) {
+  return buttons
+    .map(({ type, text }, index) => ({ type, text, index }))
+    .filter(button => button.type === 'QUICK_REPLY');
+}
+
 export function replyWords(raw: unknown): string[] {
   if (!Array.isArray(raw) || raw.length > 20 || raw.some(word => typeof word !== 'string' || !word.trim() || word.length > 120)) {
     throw new DeskError('Use up to 20 exact reply phrases, each up to 120 characters.');

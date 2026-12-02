@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { db } from "@/lib/db";
-import {decideReply, replyMapping} from './consent';
+import {decideReply, indexedQuickReplies, replyMapping} from './consent';
 import { recordReachability, UNDELIVERABLE_CODE } from './whatsapp-reachability';
 
 type RecordValue = Record<string, unknown>;
@@ -82,7 +82,14 @@ async function receive(message: RecordValue, contacts: RecordValue[]) {
       if (settings && template && template.body === outbound.body && !template.body.includes('{{')) {
         const components = template.components as unknown as {type:string;buttons?:{type:string;text:string}[]}[];
         const buttons = components.find(component=>component.type==='BUTTONS')?.buttons ?? [];
-        mapping = replyMapping({...settings,acceptLabel:buttons[settings.acceptButton ?? -1]?.text,declineLabel:buttons[settings.declineButton ?? -1]?.text});
+        const quickReplies = indexedQuickReplies(buttons);
+        const accept = quickReplies[settings.acceptButton ?? -1];
+        const decline = quickReplies[settings.declineButton ?? -1];
+        if (accept && decline) {
+          mapping = replyMapping({
+            ...settings, acceptButton: accept.index, declineButton: decline.index, acceptLabel: accept.text, declineLabel: decline.text,
+          });
+        }
       }
     }
     const decision = decideReply(type,body,payload,mapping,outbound?.id);

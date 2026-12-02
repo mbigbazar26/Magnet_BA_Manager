@@ -260,6 +260,51 @@ test('contact import, sending eligibility and signed reply processing in a dispo
       }
       assert.equal(await db.contactGroupMembership.count({ where: { contactId: direct.id, groupId: group.id } }), 1);
     });
+
+    await t.test('approved fixed links and quick replies can share a template without shifting consent buttons', async () => {
+      const buttons = [
+        { type: 'URL', text: 'Instagram', url: 'https://example.org/instagram' },
+        { type: 'URL', text: 'Facebook', url: 'https://example.org/facebook' },
+        { type: 'QUICK_REPLY', text: 'Yes, Send Offers' },
+        { type: 'QUICK_REPLY', text: 'Stop Promotions' },
+      ];
+      const components = [
+        { type: 'HEADER', format: 'IMAGE' },
+        { type: 'BODY', text: 'Holiday offers' },
+        { type: 'BUTTONS', buttons },
+      ];
+      const mixed = await db.template.create({ data: {
+        name: 'holiday_offers', language: 'en', category: 'MARKETING', status: 'APPROVED',
+        body: 'Holiday offers', components,
+      } });
+      const dynamic = await db.template.create({ data: {
+        name: 'dynamic_link', language: 'en', category: 'MARKETING', status: 'APPROVED',
+        body: 'Holiday offers', components: [components[1], {
+          type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Personal link', url: 'https://example.org/{{1}}' }],
+        }],
+      } });
+      const snapshot = (await state()).templates;
+      const listed = snapshot.find(t => t.id === mixed.id);
+      assert.equal(listed.supported, true);
+      assert.deepEqual(listed.buttons.map(button => button.text), buttons.map(button => button.text));
+      assert.deepEqual(listed.quickReplies, ['Yes, Send Offers', 'Stop Promotions']);
+      assert.equal(snapshot.find(t => t.id === dynamic.id).supported, false);
+
+      await saveConsentSettings({ templateId: mixed.id, acceptButton: 0, declineButton: 1 });
+      const customer = await db.contact.create({ data: { name: 'Mixed template recipient', phone: '+919876543212' } });
+      const requestId = randomUUID();
+      await send({ contactId: customer.id, templateId: mixed.id, requestId, purpose: 'OPT_IN', imageId: '123' });
+      const outbound = await db.message.findUniqueOrThrow({ where: { requestId } });
+      const sentComponents = graphCalls.at(-1).template.components;
+      assert.deepEqual(sentComponents.map(c => c.type), ['header', 'button', 'button']);
+      assert.deepEqual(sentComponents.slice(1).map(c => [c.sub_type, c.index]), [['quick_reply', '2'], ['quick_reply', '3']]);
+      assert.equal(outbound.consentRequest.acceptButton, 2);
+      assert.equal(outbound.consentRequest.declineButton, 3);
+      const accept = sentComponents[1].parameters[0].payload;
+      await processCallbacks(event('in.mixed.accept', 'button', { text: buttons[2].text, payload: accept },
+        at + 50, customer.phone.slice(1), outbound.metaId), '456');
+      await expectConsentGroup(customer.id, 'OPTED_IN');
+    });
   } finally {
     globalThis.fetch=originalFetch;
     if(client)await client.$disconnect();
