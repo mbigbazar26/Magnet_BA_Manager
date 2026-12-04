@@ -62,12 +62,16 @@ function summarize(t: Template) {
   };
 }
 
+export function recentMessages() {
+  return db.message.findMany({ orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 250 });
+}
+
 export async function state() {
   const [contacts, groups, templates, messages, consentSettings] = await Promise.all([
     db.contact.findMany({ include:{groups:{include:{group:true}}}, orderBy:{ name:'asc' } }),
     db.contactGroup.findMany({include:{_count:{select:{contacts:true}}},orderBy:{name:'asc'}}),
     db.template.findMany({ orderBy:[{name:'asc'},{language:'asc'}] }),
-    db.message.findMany({ orderBy:[{createdAt:'desc'},{id:'desc'}], take:250 }),
+    recentMessages(),
     db.consentSettings.findUnique({where:{id:'main'}}),
   ]);
   return {

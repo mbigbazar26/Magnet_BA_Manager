@@ -9,9 +9,18 @@ async function uploadImage(file:File,mode:"example"|"message",appId?:string) {
   return mode==="example"?data.handle as string:data.id as string;
 }
 
-export function Badge({ status }: {status:string}) {
+export function Badge({ status, label }: {status:string;label?:string}) {
   const tone = /^(approved|delivered|read|received|opted in)$/i.test(status) ? "mint" : /failed|rejected|error|unknown|opted out/i.test(status) ? "rose" : /pending|submitt|sending|awaiting/i.test(status) ? "amber" : "neutral";
-  return <span className={"badge " + tone}>{status.replaceAll("_"," ").toLowerCase()}</span>;
+  return <span className={"badge " + tone}>{label ?? status.replaceAll("_"," ").toLowerCase()}</span>;
+}
+
+export function MessageStatus({ status }: {status:string}) {
+  const labels: Record<string, string> = {
+    submitting: "Submitting to Meta",
+    accepted: "Accepted by Meta",
+    unknown: "Unconfirmed",
+  };
+  return <Badge status={status} label={labels[status]} />;
 }
 
 export function ContactEditor({ contact, groups, run, busy, close }: {contact?:Contact;groups:ContactGroup[];run:Action;busy:boolean;close:()=>void}) {
@@ -76,10 +85,11 @@ export function TemplateEditor({run,busy,close}:{run:Action;busy:boolean;close:(
   </form>;
 }
 
-export function Compose({state,run,busy,go}:{state:DeskState;run:Action;busy:boolean;go:(view:"Contacts"|"Templates"|"Setup"|"Messages")=>void}) {
+export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;busy:boolean;sending:boolean;go:(view:"Contacts"|"Templates"|"Setup"|"Messages")=>void}) {
   const [purpose,setPurpose]=useState<'STANDARD'|'OPT_IN'>('STANDARD');
   const [recipientType,setRecipientType]=useState<"contact"|"group">("contact"),[contactId,setContact] = useState(""),[groupId,setGroup] = useState(""), [templateId,setTemplate] = useState(""), [parameters,setParams] = useState<string[]>([]);
   const [sent,setSent]=useState(false), [reviewed,setReviewed]=useState(false);
+  const [sendRequested, setSendRequested] = useState(false);
   const [image,setImage]=useState<File|null>(null),[uploading,setUploading]=useState(false),[uploadError,setUploadError]=useState("");
   const [imagePreview,setImagePreview]=useState("");
   const imageId=useRef("");
@@ -95,7 +105,8 @@ export function Compose({state,run,busy,go}:{state:DeskState;run:Action;busy:boo
   const configured=state.setup.hasToken&&!!state.setup.phoneNumberId&&!!state.setup.accountId;
   const targetReady=recipientType==="contact"?!!contact:!!group&&eligibleGroupMembers.length>0;
   const ready=configured && targetReady && !!template && (!template.imageHeader||!!image) && values.every(v=>v.trim());
-  function reset() {requestId.current="";imageId.current="";setSent(false);setReviewed(false);setUploadError("");}
+  const recentOutgoing = sendRequested ? state.messages.filter(message => message.direction === "OUT").slice(0, 5) : [];
+  function reset() {requestId.current="";imageId.current="";setSent(false);setReviewed(false);setUploadError("");setSendRequested(false);}
   async function submit(e:FormEvent) {
     e.preventDefault(); if(!ready||busy||sent) return;
     if(!reviewed) {setReviewed(true);return;}
@@ -103,6 +114,7 @@ export function Compose({state,run,busy,go}:{state:DeskState;run:Action;busy:boo
     setUploading(true);
     try {
       if(template?.imageHeader && image && !imageId.current) imageId.current=await uploadImage(image,"message");
+      setSendRequested(true);
       const result=recipientType==="contact"
         ? await run("send",{contactId,templateId,purpose,parameters:values,requestId:requestId.current,imageId:imageId.current},"Send request recorded. Check Messages for its status.")
         : await run("send-group",{groupId,templateId,purpose,parameters:values,batchId:requestId.current,imageId:imageId.current},"Group send finished.");
@@ -132,8 +144,19 @@ export function Compose({state,run,busy,go}:{state:DeskState;run:Action;busy:boo
       <button type="button" className="link" onClick={() => go('Templates')}>Open Templates →</button>
     </small>}
     {values.map((v,i)=><label key={i}>Field {i+1}<input value={v} disabled={busy||sent} onChange={e=>{reset();setParams(values.map((s,j)=>j===i?e.target.value:s));}} required /></label>)}
-    {reviewed&&!sent&&<div className="hint">{recipientType==="contact"?<>Send this WhatsApp message to <strong>{contact?.name}</strong> at {contact?.phone}?</>:<>Send this WhatsApp message to <strong>{eligibleGroupMembers.length} {purpose==='OPT_IN'?'eligible':'opted-in'} contacts</strong> in “{group?.name}”?</>}</div>}
-    {sent?<button type="button" className="primary" onClick={()=>go("Messages")}>View message history →</button>:<button className="primary" disabled={busy||uploading||!ready}>{busy||uploading?"Working…":reviewed?"Confirm and send":"Review message"}</button>}
+    {reviewed&&!sent&&!sending&&<div className="hint">{recipientType==="contact"?<>Send this WhatsApp message to <strong>{contact?.name}</strong> at {contact?.phone}?</>:<>Send this WhatsApp message to <strong>{eligibleGroupMembers.length} {purpose==='OPT_IN'?'eligible':'opted-in'} contacts</strong> in “{group?.name}”?</>}</div>}
+    {!sent && <button className="primary" disabled={busy||uploading||!ready}>{sending?"Sending…":busy||uploading?"Preparing…":reviewed?"Confirm and send":"Review message"}</button>}
+    {sendRequested && <section className="send-activity" aria-label="Recent outgoing messages">
+      <div className="send-activity-head">
+        <h3>Recent outgoing messages</h3>
+        <button type="button" className="link" onClick={() => go("Messages")}>Open Messages →</button>
+      </div>
+      {sending && <small role="status">Submitting messages to Meta. Statuses update as results arrive.</small>}
+      {recentOutgoing.length > 0 && <ul className="send-activity-list">
+        {recentOutgoing.map(message => <li key={message.id}><span>{message.phone}</span><MessageStatus status={message.status} /></li>)}
+      </ul>}
+      <small>“Accepted by Meta” means the API received the request. Look for “Delivered” or “Read” to confirm delivery.</small>
+    </section>}
   </form>
   <aside className="panel preview-panel">
     <h2>Message preview</h2>

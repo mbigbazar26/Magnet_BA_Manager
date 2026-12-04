@@ -305,6 +305,52 @@ test('contact import, sending eligibility and signed reply processing in a dispo
         at + 50, customer.phone.slice(1), outbound.metaId), '456');
       await expectConsentGroup(customer.id, 'OPTED_IN');
     });
+
+    await t.test('authenticated message history shows submission and delivery while API sends are running', async () => {
+      const { GET } = await import('../app/api/desk/[action]/route.ts');
+      const { makeSession } = await import('../lib/auth.ts');
+      const ctx = { params: Promise.resolve({ action: 'messages' }) };
+      const url = 'http://127.0.0.1:3000/api/desk/messages';
+      const cookie = 'desk_session=' + makeSession();
+      assert.equal((await GET(new Request(url), ctx)).status, 401);
+
+      const recipient = await db.contact.create({ data: {
+        phone: '+919876543220', name: 'Status test', consent: true, consentStatus: 'OPTED_IN',
+      } });
+      const requestId = randomUUID();
+      const providerId = 'wamid.history.progress';
+      const mockedFetch = globalThis.fetch;
+      let started, finish;
+      const startedRequest = new Promise(resolve => { started = resolve; });
+      const responseFromMeta = new Promise(resolve => { finish = resolve; });
+      globalThis.fetch = () => { started(); return responseFromMeta; };
+      const inProgress = send({ contactId: recipient.id, templateId: template.id, parameters: [], requestId });
+      async function readStatus() {
+        const response = await GET(new Request(url, { headers: { cookie } }), ctx);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get('cache-control'), 'no-store');
+        return (await response.json()).find(message => message.requestId === requestId)?.status;
+      }
+      try {
+        await Promise.race([startedRequest, inProgress]);
+        assert.equal(await readStatus(), 'submitting');
+        finish(Response.json({ messages: [{ id: providerId }] }));
+        await inProgress;
+        assert.equal(await readStatus(), 'accepted');
+        await processCallbacks({
+          object: 'whatsapp_business_account',
+          entry: [{ changes: [{ field: 'messages', value: {
+            metadata: { phone_number_id: '456' },
+            statuses: [{ id: providerId, status: 'delivered', timestamp: String(at + 52) }],
+          } }] }],
+        }, '456');
+        assert.equal(await readStatus(), 'delivered');
+      } finally {
+        finish(Response.json({ messages: [{ id: providerId }] }));
+        await inProgress.catch(() => {});
+        globalThis.fetch = mockedFetch;
+      }
+    });
   } finally {
     globalThis.fetch=originalFetch;
     if(client)await client.$disconnect();

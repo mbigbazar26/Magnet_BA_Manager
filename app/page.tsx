@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Action, Contact, DeskState, Message, View } from "../components/types";
-import { Badge, Compose, ContactEditor, GroupManager, TemplateEditor } from "../components/forms";
+import { Badge, Compose, ContactEditor, GroupManager, MessageStatus, TemplateEditor } from "../components/forms";
 import {ContactImport, ConsentConfiguration, consentLabel} from '../components/contact-tools';
 
 const nav: {view:View;mark:string}[] = [{view:"Overview",mark:"▦"},{view:"Messages",mark:"✉"},{view:"Contacts",mark:"♧"},{view:"Templates",mark:"▤"},{view:"Setup",mark:"⚙"}];
@@ -12,7 +12,7 @@ function avatar(name:string){return /^[+\d]/.test(name)?"#":name.split(/\s+/).sl
 function MessageRows({rows,state}:{rows:Message[];state:DeskState}) {
   return <ul className="items">{rows.map(m=>{
     const name=nameFor(state,m.phone);
-    return <li key={m.id}><span className="avatar">{avatar(name)}</span><div className="list-main"><strong>{name}</strong><small>{m.direction==="IN"?"Received from":"To"} {m.phone} · {dateTime(m.createdAt)}</small><p className="message-text">{m.body}</p>{m.error&&<small className="error-text">{m.error}</small>}</div><Badge status={m.status}/></li>;
+    return <li key={m.id}><span className="avatar">{avatar(name)}</span><div className="list-main"><strong>{name}</strong><small>{m.direction==="IN"?"Received from":"To"} {m.phone} · {dateTime(m.createdAt)}</small><p className="message-text">{m.body}</p>{m.error&&<small className="error-text">{m.error}</small>}</div><MessageStatus status={m.status}/></li>;
   })}</ul>;
 }
 function Empty({title,details}:{title:string;details?:string}) {
@@ -26,23 +26,66 @@ function SetupPanel({state,run,busy}:{state:DeskState;run:Action;busy:boolean}){
 }
 export default function Dashboard(){
   const [view,setView]=useState<View>("Overview"), [state,setState]=useState<DeskState|null>(null), [busy,setBusy]=useState(false);
+  const [sending, setSending] = useState(false);
+  const [historyError, setHistoryError] = useState(false);
   const [notice,setNotice]=useState(""), [error,setError]=useState(""), [loadError,setLoadError]=useState("");
   const [edit,setEdit]=useState<Contact|"new"|null>(null), [creating,setCreating]=useState(false), [query,setQuery]=useState(""), [direction,setDirection]=useState("all");
   const [importing,setImporting]=useState(false),[consentFilter,setConsentFilter]=useState('all'),[groupFilter,setGroupFilter]=useState('all');
   const request=useRef(0),pending=useRef(false);
+  const messageRequest = useRef(0), newestHistory = useRef(0);
   const refresh=useCallback(async()=>{
     const id=++request.current;
+    const historyId = ++messageRequest.current;
     try {
       const res=await fetch("/api/desk/state",{cache:"no-store"});
       if(res.status===401 || res.redirected){window.location.assign("/login");return;}
       const data=await res.json(); if(!res.ok) throw new Error(data.error||"Cannot read the workspace.");
-      if(id===request.current){setState(data);setLoadError("");}
+      if (id === request.current) {
+        const useHistory = historyId > newestHistory.current;
+        if (useHistory) {
+          newestHistory.current = historyId;
+          setHistoryError(false);
+        }
+        setState(previous => useHistory || !previous ? data : { ...data, messages: previous.messages });
+        setLoadError("");
+      }
     } catch(e){if(id===request.current)setLoadError(e instanceof Error?e.message:"Could not load workspace.");}
   },[]);
   useEffect(()=>{void refresh();const timer=setInterval(()=>{if(document.visibilityState==="visible" && !pending.current)void refresh();},20000);return()=>{clearInterval(timer);request.current++;};},[refresh]);
+  const watchHistory = view === "Messages" || sending;
+  useEffect(() => {
+    if (!watchHistory) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      if (document.visibilityState === "visible") {
+        const id = ++messageRequest.current;
+        try {
+          const response = await fetch("/api/desk/messages", { cache: "no-store", signal: controller.signal });
+          if (response.status === 401 || response.redirected) {
+            window.location.assign("/login");
+            return;
+          }
+          if (!response.ok) throw new Error("Could not refresh messages.");
+          const messages: Message[] = await response.json();
+          if (!controller.signal.aborted && id > newestHistory.current) {
+            newestHistory.current = id;
+            setState(previous => previous && { ...previous, messages });
+            setHistoryError(false);
+          }
+        } catch {
+          if (!controller.signal.aborted && id > newestHistory.current) setHistoryError(true);
+        }
+      }
+      if (!controller.signal.aborted) timer = setTimeout(poll, 5000);
+    }
+    void poll();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [watchHistory]);
   function go(next:View){setView(next);setEdit(null);setCreating(false);setImporting(false);setQuery("");setDirection("all");setError("");setNotice("");}
   async function run(action:string,body:unknown,success:string){
     if(pending.current)return false;pending.current=true;setBusy(true);setError("");setNotice("");
+    setSending(action === "send" || action === "send-group");
     try{
       const response=await fetch("/api/desk/"+action,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
       if(response.status===401||response.redirected){window.location.assign("/login");return false;}
@@ -54,7 +97,7 @@ export default function Dashboard(){
           : success;
       setNotice(message);await refresh();return true;
     }catch(e){setError(e instanceof Error?e.message:"The request failed.");await refresh();return false;}
-    finally{pending.current=false;setBusy(false);}
+    finally{pending.current=false;setBusy(false);setSending(false);}
   }
   async function logout(){try{const res=await fetch("/api/session",{method:"POST"});if(!res.ok)throw new Error();window.location.assign("/login");}catch{setError("Could not sign out. Try again.");}}
   const meta=state?.setup;
@@ -72,6 +115,7 @@ export default function Dashboard(){
     {view==="Contacts"&&<div className="actions"><button className="secondary" onClick={()=>{setImporting(true);setEdit(null);}}>Import contacts</button><button className="primary" onClick={()=>{setEdit("new");setImporting(false);}}>＋ Add contact</button></div>}
     {view==="Templates"&&<div className="actions"><button className="secondary" disabled={busy||!meta?.hasToken} onClick={()=>run("sync",{},"Templates synced from Meta.")}>{busy?"Working…":"↻ Sync from Meta"}</button><button className="primary" onClick={()=>setCreating(true)}>＋ New template</button></div>}</header>
     {loadError&&<div role="alert" className="alert bad">Couldn’t load workspace data. {loadError} <button className="link" onClick={refresh}>Retry</button></div>}
+    {watchHistory && historyError && <div role="status" className="alert bad">Message statuses may be out of date. Retrying live updates.</div>}
     {error&&<div role="alert" className="alert bad">{error}</div>}{notice&&<div role="status" className="alert good">{notice}</div>}
     {!state&&!loadError&&<div className="panel padded" role="status">Loading workspace…</div>}
     {state&&view==="Overview"&&<>
@@ -109,7 +153,7 @@ export default function Dashboard(){
         </ul> : <Empty title="No templates in the local library" details="Sync templates from Meta or create one for review." />}
       </section>
     </>}
-    {state&&view==="Compose"&&<Compose state={state} run={run} busy={busy} go={go}/>}
+    {state&&view==="Compose"&&<Compose state={state} run={run} busy={busy} sending={sending} go={go}/>}
     {state&&view==="Setup"&&<SetupPanel state={state} run={run} busy={busy}/>}
     </main></div>;
 }

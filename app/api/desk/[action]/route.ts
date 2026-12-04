@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { isAuthorized, isSameOrigin } from '@/lib/auth';
-import { contact, createGroup, deleteContact, deleteGroup, saveConsentSettings, send, sendGroup, state, submitTemplate, sync } from '@/lib/desk';
+import { contact, createGroup, deleteContact, deleteGroup, recentMessages, saveConsentSettings, send, sendGroup, state, submitTemplate, sync } from '@/lib/desk';
 import { credentials, DeskError, graph } from '@/lib/meta';
 
 export const dynamic = 'force-dynamic';
@@ -23,8 +23,12 @@ function failure(e: unknown) {
 
 export async function GET(req: Request, ctx: Context) {
   if (!isAuthorized(req)) return reply({error:'Sign in to continue.'},401);
-  if ((await ctx.params).action !== 'state') return reply({error:'Unknown endpoint.'},404);
-  try { return reply(await state()); } catch (e) { return failure(e); }
+  const { action } = await ctx.params;
+  try {
+    if (action === 'messages') return reply(await recentMessages());
+    if (action === 'state') return reply(await state());
+    return reply({error:'Unknown endpoint.'},404);
+  } catch (e) { return failure(e); }
 }
 
 export async function POST(req: Request, ctx: Context) {
