@@ -4,6 +4,7 @@ import { db } from '@/lib/db';
 import { credentials, DeskError, graph, GraphError, metaErrorCode, setup } from './meta';
 import {BUILT_IN_OPT_IN, BUILT_IN_OPT_OUT, CONSENT_STATES, eligibleContact, indexedQuickReplies, replyWords, type ConsentStatus} from './consent';
 import { recordReachability, UNDELIVERABLE_CODE, UNREACHABLE_GROUP_KEY } from './whatsapp-reachability';
+import { experimentRecipients } from './experiment-recipients';
 
 type Input = Record<string, unknown>;
 type TemplateButton = { type: string; text: string; url?: string };
@@ -217,7 +218,7 @@ export async function submitTemplate(input: Input) {
   await saveTemplate({id:response.id,name,language,category:response.category || category,components,status:response.status || 'PENDING'});
 }
 
-export async function send(input: Input, sendRunId?: string) {
+export async function send(input: Input, sendRunId?: string, windowExpiresAt?: number) {
   const config = credentials();
   const requestId = field(input.requestId,'send reference',40);
   if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId)) throw new DeskError('Invalid send reference.');
@@ -250,6 +251,9 @@ export async function send(input: Input, sendRunId?: string) {
   if (existing) {
     if (existing.phone === recipient.phone && existing.body === body && ['accepted','sent','delivered','read'].includes(existing.status)) return;
     throw new DeskError('This send was already recorded. Check Messages for its status.',409);
+  }
+  if (windowExpiresAt !== undefined && windowExpiresAt <= Date.now()) {
+    throw new DeskError('The 24-hour WhatsApp window closed before submission.', 409);
   }
   const outbound = await db.message.create({
     data: {
@@ -305,23 +309,75 @@ function recipientRequestId(batchId:string,contactId:string) {
   return hex.slice(0,8)+'-'+hex.slice(8,12)+'-'+hex.slice(12,16)+'-'+hex.slice(16,20)+'-'+hex.slice(20);
 }
 
+async function groupAudience(input: Input, includeExperimentRecipients: boolean) {
+  const group = await db.contactGroup.findUniqueOrThrow({
+    where: { id: field(input.groupId, 'contact group ID', 64) },
+    include: { contacts: { include: { contact: true } } },
+  });
+  const automaticStatus=CONSENT_STATES.find(status=>status===group.systemKey);
+  const members=automaticStatus
+    ? await db.contact.findMany({where:{consent:automaticStatus==='OPTED_IN',consentStatus:automaticStatus}})
+    : group.contacts.map(m=>m.contact);
+  const purpose = input.purpose === 'OPT_IN' ? 'OPT_IN' : 'STANDARD';
+  const template = await db.template.findUniqueOrThrow({ where: { id: field(input.templateId, 'template') } });
+  const candidates = new Map(members.filter(contact => eligibleContact(contact, purpose))
+    .map(({ id, name, phone }) => [id, { id, name, phone }]));
+  const windows = new Map<string, number>();
+  let added = 0;
+  let deferred = 0;
+
+  if (includeExperimentRecipients) {
+    if (purpose !== 'STANDARD' || template.category !== 'MARKETING' || template.status !== 'APPROVED' || !summarize(template).supported) {
+      throw new DeskError('Choose an approved marketing template to include eligible 130472 recipients.', 409);
+    }
+    const previouslyFailed = await experimentRecipients();
+    for (const contact of previouslyFailed) {
+      if (!eligibleContact(contact, purpose)) continue;
+      const { windowExpiresAt } = contact;
+      if (windowExpiresAt === null) {
+        if (candidates.delete(contact.id)) deferred++;
+        continue;
+      }
+      windows.set(contact.id, windowExpiresAt);
+      if (!candidates.has(contact.id)) {
+        const { id, name, phone } = contact;
+        candidates.set(id, { id, name, phone });
+        added++;
+      }
+    }
+  }
+  const eligible = [...candidates.values()].sort((a, b) => a.name.localeCompare(b.name) || a.phone.localeCompare(b.phone));
+  return { group, template, eligible, windows, added, deferred, skipped: members.length + added - eligible.length };
+}
+
+function audienceReference(audience: Awaited<ReturnType<typeof groupAudience>>) {
+  const recipients = audience.eligible.map(contact => contact.id).sort();
+  return createHash('sha256').update(JSON.stringify([audience.group.id, audience.template.id, recipients])).digest('hex');
+}
+
+export async function previewExperimentAudience(input: Input) {
+  const audience = await groupAudience(input, true);
+  return {
+    reference: audienceReference(audience),
+    eligible: audience.eligible.length,
+    added: audience.added,
+    deferred: audience.deferred,
+  };
+}
+
 export async function sendGroup(input:Input) {
-  const groupId=field(input.groupId,'contact group ID',64);
   const batchId=field(input.batchId,'send reference',40);
   if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(batchId)) throw new DeskError('Invalid send reference.');
   if (await db.sendRun.findUnique({ where: { id: batchId }, select: { id: true } })) {
     return { alreadyRecorded: true };
   }
-  const group=await db.contactGroup.findUniqueOrThrow({where:{id:groupId},include:{contacts:{include:{contact:true}}}});
-  const automaticStatus=CONSENT_STATES.find(status=>status===group.systemKey);
-  const members=automaticStatus
-    ? await db.contact.findMany({where:{consent:automaticStatus==='OPTED_IN',consentStatus:automaticStatus}})
-    : group.contacts.map(m=>m.contact);
-  const contacts=members.sort((a,b)=>a.name.localeCompare(b.name)||a.phone.localeCompare(b.phone));
-  const eligible=contacts.filter(c=>eligibleContact(c,input.purpose==='OPT_IN'?'OPT_IN':'STANDARD'));
-  if (!eligible.length) throw new DeskError('This group has no eligible contacts for the selected message purpose.',409);
-  const template = await db.template.findUniqueOrThrow({ where: { id: field(input.templateId, 'template') } });
-  const skipped = contacts.length - eligible.length;
+  const includeExperimentRecipients = input.includeExperimentRecipients === true;
+  const audience = await groupAudience(input, includeExperimentRecipients);
+  const { group, template, eligible, windows, skipped } = audience;
+  if (includeExperimentRecipients && input.audienceReference !== audienceReference(audience)) {
+    throw new DeskError('The eligible audience changed. Review the recipients again before sending.', 409);
+  }
+  if (!eligible.length) throw new DeskError('This send has no eligible contacts for the selected message purpose.',409);
   const created = await db.sendRun.createMany({
     data: { id: batchId, recipient: group.name, template: template.name, language: template.language, eligible: eligible.length, skipped },
     skipDuplicates: true,
@@ -330,13 +386,13 @@ export async function sendGroup(input:Input) {
   let sent=0,failed=0;
   for (const recipient of eligible) {
     try {
-      await send({...input,contactId:recipient.id,requestId:recipientRequestId(batchId,recipient.id)}, batchId);
+      await send({...input,contactId:recipient.id,requestId:recipientRequestId(batchId,recipient.id)}, batchId, windows.get(recipient.id));
       sent++;
     } catch {
       failed++;
     }
   }
   await db.sendRun.update({ where: { id: batchId }, data: { finishedAt: new Date() } });
-  return {groupName:group.name,total:contacts.length,eligible:eligible.length,sent,failed,skipped};
+  return {groupName:group.name,total:eligible.length+skipped,eligible:eligible.length,sent,failed,skipped};
 }
 

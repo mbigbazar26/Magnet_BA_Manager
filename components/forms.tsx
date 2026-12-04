@@ -90,6 +90,10 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
   const [purpose,setPurpose]=useState<'STANDARD'|'OPT_IN'>('STANDARD');
   const [recipientType,setRecipientType]=useState<"contact"|"group">("contact"),[contactId,setContact] = useState(""),[groupId,setGroup] = useState(""), [templateId,setTemplate] = useState(""), [parameters,setParams] = useState<string[]>([]);
   const [sent,setSent]=useState(false), [reviewed,setReviewed]=useState(false);
+  const [includeExperimentRecipients, setIncludeExperimentRecipients] = useState(false);
+  const [audience, setAudience] = useState<{reference:string;eligible:number;added:number;deferred:number} | null>(null);
+  const [reviewing, setReviewing] = useState(false);
+  const [audienceError, setAudienceError] = useState("");
   const [sendReportId, setSendReportId] = useState("");
   const [image,setImage]=useState<File|null>(null),[uploading,setUploading]=useState(false),[uploadError,setUploadError]=useState("");
   const [imagePreview,setImagePreview]=useState("");
@@ -104,12 +108,39 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
   const values=Array.from({length:template?.parameters??0},(_,i)=>parameters[i]??"");
   const preview=template?.body.replace(/\{\{(\d+)\}\}/g,(match,n)=>values[Number(n)-1]||match);
   const configured=state.setup.hasToken&&!!state.setup.phoneNumberId&&!!state.setup.accountId;
-  const targetReady=recipientType==="contact"?!!contact:!!group&&eligibleGroupMembers.length>0;
+  const canIncludeExperimentRecipients = recipientType === "group" && !!group && purpose === "STANDARD" && template?.category === "MARKETING";
+  const useExperimentAudience = canIncludeExperimentRecipients && includeExperimentRecipients;
+  const targetReady=recipientType==="contact"?!!contact:!!group&&(useExperimentAudience||eligibleGroupMembers.length>0);
   const ready=configured && targetReady && !!template && (!template.imageHeader||!!image) && values.every(v=>v.trim());
-  function reset() {requestId.current="";imageId.current="";setSent(false);setReviewed(false);setUploadError("");setSendReportId("");}
+  const locked = busy || sent || uploading || reviewing;
+  function reset() {requestId.current="";imageId.current="";setSent(false);setReviewed(false);setUploadError("");setSendReportId("");setAudience(null);setAudienceError("");}
   async function submit(e:FormEvent) {
-    e.preventDefault(); if(!ready||busy||sent) return;
-    if(!reviewed) {setReviewed(true);return;}
+    e.preventDefault(); if(!ready||locked) return;
+    if(!reviewed) {
+      if (!useExperimentAudience) { setReviewed(true); return; }
+      setReviewing(true);
+      setAudienceError("");
+      try {
+        const response = await fetch("/api/desk/preview-experiment-audience", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ groupId, templateId, purpose }),
+        });
+        if (response.status === 401 || response.redirected) {
+          window.location.assign("/login");
+          return;
+        }
+        const preview = await response.json();
+        if (!response.ok) throw new Error(preview.error || "Could not review the recipient list.");
+        setAudience(preview);
+        setReviewed(preview.eligible > 0);
+      } catch (error) {
+        setAudienceError(error instanceof Error ? error.message : "Could not review the recipient list.");
+      } finally {
+        setReviewing(false);
+      }
+      return;
+    }
     requestId.current ||= crypto.randomUUID();
     setUploading(true);
     try {
@@ -117,35 +148,51 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
       setSendReportId(requestId.current);
       const result=recipientType==="contact"
         ? await run("send",{contactId,templateId,purpose,parameters:values,requestId:requestId.current,imageId:imageId.current},"Send request recorded. Check Messages for its status.")
-        : await run("send-group",{groupId,templateId,purpose,parameters:values,batchId:requestId.current,imageId:imageId.current},"Group send finished.");
+        : await run("send-group",{
+          groupId,templateId,purpose,parameters:values,batchId:requestId.current,imageId:imageId.current,
+          includeExperimentRecipients:useExperimentAudience,audienceReference:audience?.reference,
+        },"Group send finished.");
       if(result) setSent(true);
+      else if (useExperimentAudience) { setReviewed(false); setAudience(null); }
     } catch(e) {setUploadError(e instanceof Error?e.message:"Image upload failed.");} finally {setUploading(false);}
   }
   return <div className="compose-grid"><form onSubmit={submit} className="panel form-card">
     <div className="card-head"><h2>Message details</h2></div>
-    <label>Message purpose<select value={purpose} disabled={busy||sent} onChange={e=>{const next=e.target.value as 'STANDARD'|'OPT_IN';setPurpose(next);reset();setContact('');setGroup('');setTemplate(next==='OPT_IN'?state.consentSettings?.templateId||'':'');setParams([]);setImage(null);}}><option value="STANDARD">Offers / normal template (opted-in contacts)</option><option value="OPT_IN">Initial opt-in request (before offers consent)</option></select></label>
+    <label>Message purpose<select value={purpose} disabled={locked} onChange={e=>{const next=e.target.value as 'STANDARD'|'OPT_IN';setPurpose(next);reset();setIncludeExperimentRecipients(false);setContact('');setGroup('');setTemplate(next==='OPT_IN'?state.consentSettings?.templateId||'':'');setParams([]);setImage(null);}}><option value="STANDARD">Offers / normal template (opted-in contacts)</option><option value="OPT_IN">Initial opt-in request (before offers consent)</option></select></label>
     {purpose==='OPT_IN'&&<div className="hint">This mode uses the initial opt-in template configured in Templates. Awaiting contacts can receive it before opting in; contacts who explicitly opted out are skipped. Use contacts who have agreed to be contacted.</div>}
     {!configured&&<div className="hint">Connect your Meta account to send. <button className="link" type="button" onClick={()=>go("Setup")}>Open setup</button></div>}
-    <label>Send to<select value={recipientType} onChange={e=>{reset();setRecipientType(e.target.value as "contact"|"group");setContact("");setGroup("");}} disabled={busy||sent}><option value="contact">One contact</option><option value="group">A contact group</option></select></label>
+    <label>Send to<select value={recipientType} onChange={e=>{reset();setIncludeExperimentRecipients(false);setRecipientType(e.target.value as "contact"|"group");setContact("");setGroup("");}} disabled={locked}><option value="contact">One contact</option><option value="group">A contact group</option></select></label>
     {recipientType==="contact"?<>
-      <label>Recipient<select value={contactId} onChange={e=>{reset();setContact(e.target.value);}} disabled={busy||sent}><option value="">Choose a contact</option>{contacts.map(c=><option value={c.id} key={c.id}>{c.name} · {c.phone}</option>)}</select></label>
+      <label>Recipient<select value={contactId} onChange={e=>{reset();setContact(e.target.value);}} disabled={locked}><option value="">Choose a contact</option>{contacts.map(c=><option value={c.id} key={c.id}>{c.name} · {c.phone}</option>)}</select></label>
       {!contacts.length&&<small>No eligible contacts for this purpose. <button type="button" className="link" onClick={()=>go("Contacts")}>Contacts →</button></small>}
     </>:<>
-      <label>Recipient group<select value={groupId} onChange={e=>{reset();setGroup(e.target.value);}} disabled={busy||sent}><option value="">Choose a group</option>{state.groups.map(g=><option value={g.id} key={g.id}>{g.name} ({g.contactCount??0})</option>)}</select></label>
-      {group&&<div className="hint">This group has {groupMembers.length} contacts. {eligibleGroupMembers.length} {purpose==='OPT_IN'?'eligible':'opted-in'} contacts will receive the message; {groupMembers.length-eligibleGroupMembers.length} ineligible contacts will be skipped.</div>}
+      <label>Recipient group<select value={groupId} onChange={e=>{reset();setIncludeExperimentRecipients(false);setGroup(e.target.value);}} disabled={locked}><option value="">Choose a group</option>{state.groups.map(g=><option value={g.id} key={g.id}>{g.name} ({g.contactCount??0})</option>)}</select></label>
+      {group&&!useExperimentAudience&&<div className="hint">This group has {groupMembers.length} contacts. {eligibleGroupMembers.length} {purpose==='OPT_IN'?'eligible':'opted-in'} contacts will receive the message; {groupMembers.length-eligibleGroupMembers.length} ineligible contacts will be skipped.</div>}
       {!state.groups.length&&<small>Create a contact group and assign contacts first. <button type="button" className="link" onClick={()=>go("Contacts")}>Open Contacts →</button></small>}
-      {group&&eligibleGroupMembers.length===0&&<small>This group has no eligible contacts for this message purpose.</small>}
+      {group&&!useExperimentAudience&&eligibleGroupMembers.length===0&&<small>This group has no eligible contacts for this message purpose.</small>}
     </>}
-    <label>Approved template<select value={templateId} onChange={e=>{reset();setTemplate(e.target.value);setParams([]);}} disabled={busy||sent}><option value="">Choose a template</option>{templates.map(t=><option key={t.id} value={t.id}>{t.name} · {t.language}</option>)}</select></label>
-    {template?.imageHeader&&<label>Message image<input type="file" accept="image/jpeg,image/png" disabled={busy||uploading||sent} onChange={e=>{reset();setImage(e.target.files?.[0]||null);}} required /><small>Choose a JPEG or PNG image under 5 MB.</small></label>}
+    <label>Approved template<select value={templateId} onChange={e=>{reset();setIncludeExperimentRecipients(false);setTemplate(e.target.value);setParams([]);}} disabled={locked}><option value="">Choose a template</option>{templates.map(t=><option key={t.id} value={t.id}>{t.name} · {t.language}</option>)}</select></label>
+    {canIncludeExperimentRecipients && <fieldset className="group-picker" disabled={locked}>
+      <label className="check"><input type="checkbox" checked={includeExperimentRecipients} onChange={event => {
+        reset();
+        setIncludeExperimentRecipients(event.target.checked);
+      }} />Include eligible recipients who last failed with 130472</label>
+      <small>This can add opted-in contacts outside the selected group if they messaged your business in the last 24 hours.</small>
+    </fieldset>}
+    {template?.imageHeader&&<label>Message image<input type="file" accept="image/jpeg,image/png" disabled={locked} onChange={e=>{reset();setImage(e.target.files?.[0]||null);}} required /><small>Choose a JPEG or PNG image under 5 MB.</small></label>}
     {uploadError&&<p role="alert" className="error-text">{uploadError}</p>}
+    {audienceError&&<p role="alert" className="error-text">{audienceError}</p>}
     {!templates.length && <small>
       {purpose === 'OPT_IN' ? 'Configure an approved initial template and its reply rules in Templates.' : 'Sync or create an approved template.'}{' '}
       <button type="button" className="link" onClick={() => go('Templates')}>Open Templates →</button>
     </small>}
-    {values.map((v,i)=><label key={i}>Field {i+1}<input value={v} disabled={busy||sent} onChange={e=>{reset();setParams(values.map((s,j)=>j===i?e.target.value:s));}} required /></label>)}
-    {reviewed&&!sent&&!sending&&<div className="hint">{recipientType==="contact"?<>Send this WhatsApp message to <strong>{contact?.name}</strong> at {contact?.phone}?</>:<>Send this WhatsApp message to <strong>{eligibleGroupMembers.length} {purpose==='OPT_IN'?'eligible':'opted-in'} contacts</strong> in “{group?.name}”?</>}</div>}
-    {!sent && <button className="primary" disabled={busy||uploading||!ready}>{sending?"Sending…":busy||uploading?"Preparing…":reviewed?"Confirm and send":"Review message"}</button>}
+    {values.map((v,i)=><label key={i}>Field {i+1}<input value={v} disabled={locked} onChange={e=>{reset();setParams(values.map((s,j)=>j===i?e.target.value:s));}} required /></label>)}
+    {useExperimentAudience && audience && !sent && !sending && <div className="hint">
+      <strong>{audience.eligible} eligible recipients</strong>
+      <div>Added outside the group: {audience.added}. Skipped in the group due to a closed 24-hour window: {audience.deferred}.</div>
+    </div>}
+    {reviewed&&!useExperimentAudience&&!sent&&!sending&&<div className="hint">{recipientType==="contact"?<>Send this WhatsApp message to <strong>{contact?.name}</strong> at {contact?.phone}?</>:<>Send this WhatsApp message to <strong>{eligibleGroupMembers.length} {purpose==='OPT_IN'?'eligible':'opted-in'} contacts</strong> in “{group?.name}”?</>}</div>}
+    {!sent && <button className="primary" disabled={locked||!ready}>{sending?"Sending…":reviewing?"Checking recipients…":busy||uploading?"Preparing…":reviewed?"Confirm and send":"Review message"}</button>}
     {sendReportId && <SendReports key={sendReportId} sendId={sendReportId} submitting={sending} openMessages={() => go("Messages")} />}
   </form>
   <aside className="panel preview-panel">

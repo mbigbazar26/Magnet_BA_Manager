@@ -432,6 +432,76 @@ test('contact import, sending eligibility and signed reply processing in a dispo
         { code: '130472', count: 1 }, { code: '131026', count: 1 },
       ]);
     });
+    await t.test('an optional group audience includes eligible 130472 contacts once and rechecks review before submitting', async () => {
+      const { POST } = await import('../app/api/desk/[action]/route.ts');
+      const { makeSession } = await import('../lib/auth.ts');
+      const group = await db.contactGroup.create({ data: { name: 'Experiment retry group' } });
+      const now = Date.now();
+      async function fixture(index, { member = false, consent = true, failure = {}, inbound, newer = false } = {}) {
+        const phone = '+91987654600' + index;
+        const contact = await db.contact.create({ data: {
+          phone, name: 'Retry contact ' + index,
+          consent, consentStatus: consent ? 'OPTED_IN' : 'OPTED_OUT',
+          ...(member ? { groups: { create: { groupId: group.id } } } : {}),
+        } });
+        if (failure) {
+          await db.message.create({ data: {
+            phone, direction: 'OUT', body: 'Previous offer', status: 'failed',
+            createdAt: new Date(now - 48 * 3600000), errorCode: '130472', ...failure,
+          } });
+        }
+        if (inbound !== undefined) {
+          await db.message.create({ data: {
+            phone, direction: 'IN', body: 'Hello', status: 'received', metaId: 'wamid.retry.in.' + index,
+            createdAt: new Date(now - inbound * 3600000),
+          } });
+        }
+        if (newer) {
+          await db.message.create({ data: {
+            phone, direction: 'OUT', body: 'More recent offer', status: 'delivered',
+            createdAt: new Date(now - 3600000),
+          } });
+        }
+        return contact;
+      }
+      const regular = await fixture(0, { member: true, failure: null });
+      const member = await fixture(1, { member: true, inbound: 2 });
+      const expired = await fixture(2, { member: true, inbound: 24 });
+      const extra = await fixture(3, { inbound: 1, failure: { errorCode: null, error: '130472 · Experiment' } });
+      await fixture(4, { inbound: 1, consent: false });
+      await fixture(5, { inbound: 1, newer: true });
+      await fixture(6, { inbound: 1, failure: { errorCode: '131049' } });
+      await fixture(7);
+      await fixture(8, { inbound: -1 });
+      const origin = 'http://127.0.0.1:3000';
+      const input = { groupId: group.id, templateId: template.id, parameters: [] };
+      const authenticated = { host: '127.0.0.1:3000', origin, cookie: 'desk_session=' + makeSession(), 'content-type': 'application/json' };
+      const request = (action, body, headers = authenticated) => POST(
+        new Request(origin + '/api/desk/' + action, { method: 'POST', headers, body: JSON.stringify(body) }),
+        { params: Promise.resolve({ action }) },
+      );
+      assert.equal((await request('preview-experiment-audience', input, {})).status, 401);
+      assert.equal((await request('preview-experiment-audience', { ...input, purpose: 'OPT_IN' })).status, 409);
+      const preview = await request('preview-experiment-audience', input);
+      assert.equal(preview.status, 200);
+      const { reference, ...counts } = await preview.json();
+      assert.deepEqual(counts, { eligible: 3, added: 1, deferred: 1 });
+      const outgoing = { ...input, batchId: randomUUID(), includeExperimentRecipients: true, audienceReference: reference };
+      const attempts = graphCalls.length;
+      // Opening a new window after review requires a fresh confirmation.
+      const recent = await db.message.create({ data: {
+        phone: expired.phone, direction: 'IN', status: 'received', body: 'Hello again',
+        metaId: 'wamid.retry.opened-after-review', createdAt: new Date(),
+      } });
+      assert.equal((await request('send-group', outgoing)).status, 409);
+      assert.equal(graphCalls.length, attempts);
+      await db.message.delete({ where: { id: recent.id } });
+      const completed = await request('send-group', outgoing);
+      assert.equal(completed.status, 200);
+      assert.deepEqual(graphCalls.slice(attempts).map(call => call.to).sort(), [regular, member, extra].map(c => c.phone.slice(1)).sort());
+      assert.equal((await completed.json()).skipped, 1);
+      assert.equal(await db.contactGroupMembership.count({ where: { groupId: group.id, contactId: extra.id } }), 0);
+    });
   } finally {
     globalThis.fetch=originalFetch;
     if(client)await client.$disconnect();

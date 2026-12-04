@@ -33,11 +33,12 @@ export async function POST(request: Request) {
       rowCount: table.rows.length, columnCount: table.headers.length,
     });
     const prepared = prepareImport(table, {nameColumn: form.get('nameColumn'), phoneColumn: form.get('phoneColumn'), countryCode: form.get('countryCode')});
-    if (mode === 'preview') return reply(await previewImport(db, table, prepared));
+    const skipExisting = form.get('skipExisting') === 'true';
+    if (mode === 'preview') return reply(await previewImport(db, table, prepared, skipExisting));
     let groupIds: unknown;
     try { groupIds = JSON.parse(String(form.get('groupIds') || '[]')); } catch { throw new DeskError('Choose valid groups.'); }
     if (!Array.isArray(groupIds)) throw new DeskError('Choose valid groups.');
-    const result = await commitImport(db, prepared.rows, groupIds);
+    const result = await commitImport(db, prepared.rows, groupIds, skipExisting);
     return reply({...result, invalid: prepared.invalid, duplicates: prepared.duplicates});
   } catch (error) {
     if (error instanceof DeskError) return reply({error: error.message}, error.status);

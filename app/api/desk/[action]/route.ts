@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { isAuthorized, isSameOrigin } from '@/lib/auth';
-import { contact, createGroup, deleteContact, deleteGroup, recentMessages, saveConsentSettings, send, sendGroup, state, submitTemplate, sync } from '@/lib/desk';
+import { contact, createGroup, deleteContact, deleteGroup, previewExperimentAudience, recentMessages, saveConsentSettings, send, sendGroup, state, submitTemplate, sync } from '@/lib/desk';
 import { credentials, DeskError, graph } from '@/lib/meta';
 import { sendReports } from '@/lib/send-reports';
 
@@ -58,6 +58,7 @@ export async function POST(req: Request, ctx: Context) {
       case 'templates': await submitTemplate(input); break;
       case 'send': await send(input); break;
       case 'send-group': return reply(await sendGroup(input));
+      case 'preview-experiment-audience': return reply(await previewExperimentAudience(input));
       case 'sync': await sync(); break;
       case 'check': {
         const config = credentials();
