@@ -108,6 +108,56 @@ test('contact import, sending eligibility and signed reply processing in a dispo
       await expectConsentGroup(saved.id,'PENDING');
     });
 
+    await t.test('import preview distinguishes repeated rows and skips already saved contacts on request', async () => {
+      const { POST } = await import('../app/api/contact-import/route.ts');
+      const { makeSession } = await import('../lib/auth.ts');
+      const group = await db.contactGroup.create({ data: { name: 'New contacts only' } });
+      const csv = [
+        'name,phone',
+        'Already saved,9876543210',
+        'Same number,+91 98765 43210',
+        'Added after preview,+919876545011',
+        'New contact,+919876545012',
+      ].join('\n');
+      const sendImport = (mode, skipExisting) => {
+        const form = new FormData();
+        form.set('file', new File([csv], 'contacts.csv'));
+        form.set('mode', mode);
+        form.set('countryCode', '91');
+        form.set('groupIds', JSON.stringify([group.id]));
+        form.set('skipExisting', String(skipExisting));
+        return POST(new Request('http://127.0.0.1:3000/api/contact-import', {
+          method: 'POST',
+          headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000', cookie: 'desk_session=' + makeSession() },
+          body: form,
+        }));
+      };
+      const standard = await sendImport('preview', false);
+      assert.equal((await standard.json()).importable, 3);
+      const preview = await sendImport('preview', true);
+      assert.equal(preview.status, 200);
+      const info = await preview.json();
+      assert.equal(info.duplicates, 1);
+      assert.equal(info.existing, 1);
+      assert.equal(info.newContacts, 2);
+      assert.equal(info.importable, 2);
+      assert.equal(info.rows[0].existing, true);
+      assert.deepEqual(info.errors, [{ row: 3, message: 'Same phone number as row 2.' }]);
+
+      await db.contact.create({ data: { name: 'Saved by another import', phone: '+919876545011' } });
+      const committed = await sendImport('commit', true);
+      assert.equal(committed.status, 200);
+      assert.deepEqual(await committed.json(), {
+        created: 1, existing: 2, existingSkipped: 2, imported: 1, memberships: 1, invalid: 0, duplicates: 1,
+      });
+      const members = await db.contactGroupMembership.findMany({ where: { groupId: group.id }, include: { contact: true } });
+      assert.deepEqual(members.map(member => member.contact.phone), ['+919876545012']);
+      const repeated = await sendImport('commit', true);
+      assert.deepEqual(await repeated.json(), {
+        created: 0, existing: 3, existingSkipped: 3, imported: 0, memberships: 0, invalid: 0, duplicates: 1,
+      });
+    });
+
     const recipient=await db.contact.findUniqueOrThrow({where:{phone:rows[1].phone}});
     let sequence=0;const graphCalls=[];
     globalThis.fetch=async(url,options)=>{

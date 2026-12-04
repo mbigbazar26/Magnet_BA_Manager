@@ -10,7 +10,7 @@ type Cell = string | {error: string};
 export type ImportTable = {headers: string[]; rows: {row: number; cells: Cell[]}[]; sheets: string[]; sheet: string};
 export type ImportRow = {row: number; name: string; phone: string};
 export type ImportPreview = {headers: string[]; sheets: string[]; sheet: string; nameColumn: number; phoneColumn: number;
-  total: number; importable: number; duplicates: number; invalid: number; existing: number; newContacts: number;
+  total: number; valid: number; importable: number; duplicates: number; invalid: number; existing: number; newContacts: number;
   rows: (ImportRow & {existing: boolean})[]; errors: {row: number; message: string}[]};
 
 export function normalizePhone(value: string, countryCode = '') {
@@ -93,7 +93,7 @@ export function prepareImport(table: ImportTable, input: {nameColumn?: unknown; 
   }
   const countryCode = String(input.countryCode ?? '').trim().replace(/^\+/, '');
   if (countryCode && !/^[1-9]\d{0,3}$/.test(countryCode)) throw new DeskError('Enter a valid default country code.');
-  const seen = new Set<string>(), rows: ImportRow[] = [], errors: {row: number; message: string}[] = [];
+  const seen = new Map<string, number>(), rows: ImportRow[] = [], errors: {row: number; message: string}[] = [];
   let duplicates = 0, invalid = 0;
   for (const {row, cells} of table.rows) {
     try {
@@ -103,8 +103,13 @@ export function prepareImport(table: ImportTable, input: {nameColumn?: unknown; 
       const name = rawName.trim();
       if (!name || name.length > 120) throw new DeskError('Name must contain 1-120 characters.');
       const phone = normalizePhone(rawPhone, countryCode);
-      if (seen.has(phone)) { duplicates++; errors.push({row, message: 'Duplicate phone in this file; the first valid row is used.'}); continue; }
-      seen.add(phone); rows.push({row, name, phone});
+      const firstRow = seen.get(phone);
+      if (firstRow !== undefined) {
+        duplicates++;
+        errors.push({row, message: 'Same phone number as row ' + firstRow + '.'});
+        continue;
+      }
+      seen.set(phone, row); rows.push({row, name, phone});
     } catch (error) {
       invalid++; errors.push({row, message: error instanceof DeskError ? error.message : 'Invalid contact.'});
     }
@@ -116,7 +121,7 @@ export async function previewImport(client: PrismaClient, table: ImportTable, pr
   const existing = await client.contact.findMany({where: {phone: {in: prepared.rows.map(row => row.phone)}}, select: {phone: true}});
   const phones = new Set(existing.map(row => row.phone));
   return {headers: table.headers, sheets: table.sheets, sheet: table.sheet, nameColumn: prepared.nameColumn, phoneColumn: prepared.phoneColumn,
-    total: table.rows.length, importable: prepared.rows.length - (skipExisting ? phones.size : 0),
+    total: table.rows.length, valid: prepared.rows.length, importable: prepared.rows.length - (skipExisting ? phones.size : 0),
     duplicates: prepared.duplicates, invalid: prepared.invalid,
     existing: phones.size, newContacts: prepared.rows.length - phones.size,
     rows: prepared.rows.slice(0, 20).map(row => ({...row, existing: phones.has(row.phone)})), errors: prepared.errors.slice(0, 100)};
