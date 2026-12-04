@@ -26,6 +26,11 @@ export class GraphError extends DeskError {
   constructor(message: string, public uncertain: boolean, public code?: string) { super(message, 502); }
 }
 
+export function metaErrorCode(value: unknown) {
+  const code = typeof value === 'number' || typeof value === 'string' ? String(value) : '';
+  return /^\d{1,10}$/.test(code) ? code : null;
+}
+
 export async function graph<T>(path: string, body?: object): Promise<T> {
   const config = credentials();
   const token = process.env.META_ACCESS_TOKEN!.trim();

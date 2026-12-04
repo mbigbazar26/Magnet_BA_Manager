@@ -351,6 +351,87 @@ test('contact import, sending eligibility and signed reply processing in a dispo
         globalThis.fetch = mockedFetch;
       }
     });
+    await t.test('a send report groups live results by code and excludes unrelated message history', async () => {
+      const { GET } = await import('../app/api/desk/[action]/route.ts');
+      const { makeSession } = await import('../lib/auth.ts');
+      const group = await db.contactGroup.create({ data: { name: 'Report test' } });
+      for (let i = 0; i < 9; i++) {
+        await db.contact.create({ data: {
+          name: 'Report contact ' + i, phone: '+91987654500' + i,
+          consent: i < 8, consentStatus: i < 8 ? 'OPTED_IN' : 'OPTED_OUT',
+          groups: { create: { groupId: group.id } },
+        } });
+      }
+      const batchId = randomUUID();
+      const url = 'http://127.0.0.1:3000/api/desk/send-reports?id=' + batchId;
+      const ctx = { params: Promise.resolve({ action: 'send-reports' }) };
+      const headers = { cookie: 'desk_session=' + makeSession() };
+      assert.equal((await GET(new Request(url), ctx)).status, 401);
+      async function report() {
+        const response = await GET(new Request(url, { headers }), ctx);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get('cache-control'), 'no-store');
+        const [result] = await response.json();
+        return result;
+      }
+      const input = { groupId: group.id, batchId, templateId: template.id, parameters: [] };
+      const mock = globalThis.fetch;
+      let calls = 0;
+      try {
+        globalThis.fetch = async (_url, options) => {
+          calls++;
+          const message = JSON.parse(options.body);
+          if (calls === 1) {
+            const live = await report();
+            assert.equal(live.awaiting, 1);
+            assert.equal(live.unsubmitted, 7);
+            assert.equal(live.finishedAt, null);
+            return Response.json({ error: { code: 131049, message: 'Marketing delivery limit' } }, { status: 400 });
+          }
+          if (calls === 8) throw new Error('Simulated network interruption');
+          return Response.json({ messages: [{ id: 'wamid.report.' + message.to.at(-1) }] });
+        };
+        await sendGroup(input);
+        assert.deepEqual(await sendGroup(input), { alreadyRecorded: true });
+        assert.equal(calls, 8);
+      } finally {
+        globalThis.fetch = mock;
+      }
+      const statuses = [
+        { id: 'wamid.report.1', status: 'failed', errors: [{ code: 131049 }] },
+        { id: 'wamid.report.2', status: 'failed', errors: [{ code: 131026 }] },
+        { id: 'wamid.report.3', status: 'failed', errors: [{ code: 130472 }] },
+        { id: 'wamid.report.4', status: 'failed' },
+        { id: 'wamid.report.5', status: 'read' },
+        { id: 'wamid.report.5', status: 'failed', errors: [{ code: 131049 }] },
+      ];
+      await processCallbacks({
+        object: 'whatsapp_business_account',
+        entry: [{ changes: [{ field: 'messages', value: {
+          metadata: { phone_number_id: '456' },
+          statuses: [...statuses, statuses[0]],
+        } }] }],
+      }, '456');
+      await db.message.createMany({ data: Array.from({ length: 251 }, () => ({
+        phone: '+919876545009', direction: 'OUT', body: 'Older app or another send',
+        status: 'failed', errorCode: '131049',
+      })) });
+      const result = await report();
+      assert.equal(result.recipient, group.name);
+      assert.equal(result.eligible, 8);
+      assert.equal(result.skipped, 1);
+      assert.equal(result.failed, 5);
+      assert.equal(result.delivered, 1);
+      assert.equal(result.read, 1);
+      assert.equal(result.unconfirmed, 1);
+      assert.equal(result.awaiting, 1);
+      assert.equal(result.unsubmitted, 0);
+      assert.ok(result.finishedAt);
+      assert.deepEqual(result.failures, [
+        { code: '131049', count: 2 }, { code: null, count: 1 },
+        { code: '130472', count: 1 }, { code: '131026', count: 1 },
+      ]);
+    });
   } finally {
     globalThis.fetch=originalFetch;
     if(client)await client.$disconnect();

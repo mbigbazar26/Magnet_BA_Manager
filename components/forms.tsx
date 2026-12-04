@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Action, Contact, ContactGroup, DeskState } from "./types";
+import { SendReports } from "./send-reports";
 
 async function uploadImage(file:File,mode:"example"|"message",appId?:string) {
   const form=new FormData();form.set("file",file);form.set("mode",mode);if(appId)form.set("appId",appId);
@@ -89,7 +90,7 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
   const [purpose,setPurpose]=useState<'STANDARD'|'OPT_IN'>('STANDARD');
   const [recipientType,setRecipientType]=useState<"contact"|"group">("contact"),[contactId,setContact] = useState(""),[groupId,setGroup] = useState(""), [templateId,setTemplate] = useState(""), [parameters,setParams] = useState<string[]>([]);
   const [sent,setSent]=useState(false), [reviewed,setReviewed]=useState(false);
-  const [sendRequested, setSendRequested] = useState(false);
+  const [sendReportId, setSendReportId] = useState("");
   const [image,setImage]=useState<File|null>(null),[uploading,setUploading]=useState(false),[uploadError,setUploadError]=useState("");
   const [imagePreview,setImagePreview]=useState("");
   const imageId=useRef("");
@@ -105,8 +106,7 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
   const configured=state.setup.hasToken&&!!state.setup.phoneNumberId&&!!state.setup.accountId;
   const targetReady=recipientType==="contact"?!!contact:!!group&&eligibleGroupMembers.length>0;
   const ready=configured && targetReady && !!template && (!template.imageHeader||!!image) && values.every(v=>v.trim());
-  const recentOutgoing = sendRequested ? state.messages.filter(message => message.direction === "OUT").slice(0, 5) : [];
-  function reset() {requestId.current="";imageId.current="";setSent(false);setReviewed(false);setUploadError("");setSendRequested(false);}
+  function reset() {requestId.current="";imageId.current="";setSent(false);setReviewed(false);setUploadError("");setSendReportId("");}
   async function submit(e:FormEvent) {
     e.preventDefault(); if(!ready||busy||sent) return;
     if(!reviewed) {setReviewed(true);return;}
@@ -114,7 +114,7 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
     setUploading(true);
     try {
       if(template?.imageHeader && image && !imageId.current) imageId.current=await uploadImage(image,"message");
-      setSendRequested(true);
+      setSendReportId(requestId.current);
       const result=recipientType==="contact"
         ? await run("send",{contactId,templateId,purpose,parameters:values,requestId:requestId.current,imageId:imageId.current},"Send request recorded. Check Messages for its status.")
         : await run("send-group",{groupId,templateId,purpose,parameters:values,batchId:requestId.current,imageId:imageId.current},"Group send finished.");
@@ -146,17 +146,7 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
     {values.map((v,i)=><label key={i}>Field {i+1}<input value={v} disabled={busy||sent} onChange={e=>{reset();setParams(values.map((s,j)=>j===i?e.target.value:s));}} required /></label>)}
     {reviewed&&!sent&&!sending&&<div className="hint">{recipientType==="contact"?<>Send this WhatsApp message to <strong>{contact?.name}</strong> at {contact?.phone}?</>:<>Send this WhatsApp message to <strong>{eligibleGroupMembers.length} {purpose==='OPT_IN'?'eligible':'opted-in'} contacts</strong> in “{group?.name}”?</>}</div>}
     {!sent && <button className="primary" disabled={busy||uploading||!ready}>{sending?"Sending…":busy||uploading?"Preparing…":reviewed?"Confirm and send":"Review message"}</button>}
-    {sendRequested && <section className="send-activity" aria-label="Recent outgoing messages">
-      <div className="send-activity-head">
-        <h3>Recent outgoing messages</h3>
-        <button type="button" className="link" onClick={() => go("Messages")}>Open Messages →</button>
-      </div>
-      {sending && <small role="status">Submitting messages to Meta. Statuses update as results arrive.</small>}
-      {recentOutgoing.length > 0 && <ul className="send-activity-list">
-        {recentOutgoing.map(message => <li key={message.id}><span>{message.phone}</span><MessageStatus status={message.status} /></li>)}
-      </ul>}
-      <small>“Accepted by Meta” means the API received the request. Look for “Delivered” or “Read” to confirm delivery.</small>
-    </section>}
+    {sendReportId && <SendReports key={sendReportId} sendId={sendReportId} submitting={sending} openMessages={() => go("Messages")} />}
   </form>
   <aside className="panel preview-panel">
     <h2>Message preview</h2>

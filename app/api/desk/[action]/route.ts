@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { isAuthorized, isSameOrigin } from '@/lib/auth';
 import { contact, createGroup, deleteContact, deleteGroup, recentMessages, saveConsentSettings, send, sendGroup, state, submitTemplate, sync } from '@/lib/desk';
 import { credentials, DeskError, graph } from '@/lib/meta';
+import { sendReports } from '@/lib/send-reports';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -26,6 +27,13 @@ export async function GET(req: Request, ctx: Context) {
   const { action } = await ctx.params;
   try {
     if (action === 'messages') return reply(await recentMessages());
+    if (action === 'send-reports') {
+      const id = new URL(req.url).searchParams.get('id');
+      if (id !== null && !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) {
+        throw new DeskError('Invalid send reference.');
+      }
+      return reply(await sendReports(id ?? undefined));
+    }
     if (action === 'state') return reply(await state());
     return reply({error:'Unknown endpoint.'},404);
   } catch (e) { return failure(e); }

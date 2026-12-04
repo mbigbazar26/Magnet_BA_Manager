@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Action, Contact, DeskState, Message, View } from "../components/types";
 import { Badge, Compose, ContactEditor, GroupManager, MessageStatus, TemplateEditor } from "../components/forms";
 import {ContactImport, ConsentConfiguration, consentLabel} from '../components/contact-tools';
+import { SendReports } from "../components/send-reports";
 
 const nav: {view:View;mark:string}[] = [{view:"Overview",mark:"▦"},{view:"Messages",mark:"✉"},{view:"Contacts",mark:"♧"},{view:"Templates",mark:"▤"},{view:"Setup",mark:"⚙"}];
 const dateTime=(date:string)=>new Intl.DateTimeFormat(undefined,{day:"numeric",month:"short",hour:"numeric",minute:"2-digit"}).format(new Date(date));
@@ -93,7 +94,7 @@ export default function Dashboard(){
       const message=action==="check"
         ? "Connected to "+result.account+" · "+result.phone
         : action==="send-group"
-          ? `Meta accepted ${result.sent} messages for “${result.groupName}”; ${result.failed} not confirmed, ${result.skipped} ineligible contacts skipped.`
+          ? result.alreadyRecorded ? "This send is already recorded. Check its delivery report." : "Group submission finished. Check its delivery report for current results."
           : success;
       setNotice(message);await refresh();return true;
     }catch(e){setError(e instanceof Error?e.message:"The request failed.");await refresh();return false;}
@@ -124,7 +125,10 @@ export default function Dashboard(){
       <section className="panel padded"><h2>Messaging balance</h2><p>Balance and remaining message estimates are unavailable in this desk. Check your payment account in Meta for the current balance.</p></section>
       <section className="panel"><div className="card-head"><h2>Recent messages</h2><button className="link" onClick={()=>go("Messages")}>View history →</button></div>{state.messages.length?<MessageRows state={state} rows={state.messages.slice(0,5)} />:<Empty title="Your message history starts here" details="Send your first template or connect a webhook to receive customer replies."/>}</section>
     </>}
-    {state&&view==="Messages"&&<section className="panel"><div className="toolbar"><input aria-label="Search messages" placeholder="Search name, phone or message" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="Direction" value={direction} onChange={e=>setDirection(e.target.value)}><option value="all">All messages</option><option value="IN">Incoming</option><option value="OUT">Outgoing</option></select><button className="secondary" onClick={refresh}>Refresh</button></div>{feed.length?<MessageRows rows={feed} state={state}/>:<Empty title="No matching messages" details={query?"Try a different search.":"Delivery updates and replies appear here when the webhook is connected."}/>}</section>}
+    {state&&view==="Messages"&&<>
+      {direction !== "IN" && <SendReports />}
+      <section className="panel"><div className="toolbar"><input aria-label="Search messages" placeholder="Search name, phone or message" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="Direction" value={direction} onChange={e=>setDirection(e.target.value)}><option value="all">All messages</option><option value="IN">Incoming</option><option value="OUT">Outgoing</option></select><button className="secondary" onClick={refresh}>Refresh</button></div>{feed.length?<MessageRows rows={feed} state={state}/>:<Empty title="No matching messages" details={query?"Try a different search.":"Delivery updates and replies appear here when the webhook is connected."}/>}</section>
+    </>}
     {state&&view==="Contacts"&&<>
       {edit&&<ContactEditor key={edit==="new"?"new":edit.id} contact={edit==="new"?undefined:edit} groups={state.groups} run={run} busy={busy} close={()=>setEdit(null)}/>}
       {importing&&<ContactImport state={state} busy={busy} refresh={refresh} close={()=>setImporting(false)}/>}

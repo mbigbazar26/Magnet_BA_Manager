@@ -66,11 +66,28 @@ model Message {
   body      String
   status    String
   error     String?
+  errorCode String?
+  sendRunId String?
+  sendRun   SendRun? @relation(fields: [sendRunId], references: [id], onDelete: SetNull)
   purpose   String    @default("STANDARD")
   consentRequest Json?
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   @@index([phone, createdAt])
+  @@index([createdAt])
+  @@index([sendRunId])
+}
+
+model SendRun {
+  id          String    @id
+  recipient   String
+  template    String
+  language    String
+  eligible    Int
+  skipped     Int
+  createdAt   DateTime  @default(now())
+  finishedAt  DateTime?
+  messages    Message[]
   @@index([createdAt])
 }
 

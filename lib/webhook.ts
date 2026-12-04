@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { db } from "@/lib/db";
+import { metaErrorCode } from './meta';
 import {decideReply, indexedQuickReplies, replyMapping} from './consent';
 import { recordReachability, UNDELIVERABLE_CODE } from './whatsapp-reachability';
 
@@ -130,7 +131,7 @@ async function updateStatus(event: RecordValue) {
         direction: "OUT", status: { in: priorStates[status] },
         OR: [{ metaId }, ...(localId ? [{ id: localId, metaId: null }] : [])],
       },
-      data: { metaId, status, error },
+      data: { metaId, status, error, errorCode: status === 'failed' ? metaErrorCode(failure.code) : null },
       select: { phone: true, createdAt: true },
     });
     if (!reachable && !undeliverable) return;
