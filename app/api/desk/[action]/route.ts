@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { isAuthorized, isSameOrigin } from '@/lib/auth';
-import { contact, createGroup, deleteContact, deleteGroup, previewGroupAudience, recentMessages, saveConsentSettings, send, sendGroup, state, submitTemplate, sync } from '@/lib/desk';
+import { contact, createGroup, deleteContact, deleteGroup, previewGroupAudience, recentMessages, removeUnavailableTemplate, saveConsentSettings, send, sendGroup, state, submitTemplate, sync } from '@/lib/desk';
 import { credentials, DeskError, graph } from '@/lib/meta';
 import { sendReports } from '@/lib/send-reports';
 import { campaignNumber, listCampaigns } from '@/lib/campaigns';
@@ -64,6 +64,7 @@ export async function POST(req: Request, ctx: Context) {
       case 'delete-group': await deleteGroup(input); break;
       case 'consent-settings': await saveConsentSettings(input); break;
       case 'templates': await submitTemplate(input); break;
+      case 'remove-template': await removeUnavailableTemplate(input); break;
       case 'send': await send(input); break;
       case 'send-group': return reply(await sendGroup(input));
       case 'preview-experiment-audience': return reply(await previewGroupAudience({...input, includeExperimentRecipients: true}));

@@ -153,6 +153,11 @@ export default function Dashboard(){
               <p className="message-text">{t.body}</p>
             </div>
             <Badge status={t.status} />
+            {t.status === "UNAVAILABLE" && <button type="button" className="quiet" disabled={busy} onClick={() => {
+              if (window.confirm(`Remove “${t.name}” (${t.language}) from the template library?`)) {
+                void run("remove-template", { id: t.id }, "Unavailable template removed from the library.");
+              }
+            }}>Remove</button>}
           </li>)}
         </ul> : <Empty title="No templates in the local library" details="Sync templates from Meta or create one for review." />}
       </section>

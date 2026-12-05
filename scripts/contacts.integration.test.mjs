@@ -618,6 +618,32 @@ test('contact import, sending eligibility and signed reply processing in a dispo
       const other = await db.template.findUniqueOrThrow({ where: { name_language: { name: 'different', language: 'en_US' } } });
       assert.equal((await post('preview-send-audience', { groupId: groups[1].id, templateId: other.id, campaign })).status, 409);
     });
+    await t.test('only unavailable templates can be removed and sync restores them when Meta lists them again', async () => {
+      const { removeUnavailableTemplate, sync } = await import('../lib/desk.ts');
+      await assert.rejects(removeUnavailableTemplate({ id: template.id }), /Only unavailable/);
+      const fixture = {
+        id: '123987', name: 'removed_template_test', language: 'en_US',
+        category: 'MARKETING', status: 'APPROVED', components: [{ type: 'BODY', text: 'Hello' }],
+      };
+      const stored = await db.template.create({ data: {
+        metaId: fixture.id, name: fixture.name, language: fixture.language, category: fixture.category,
+        status: 'UNAVAILABLE', components: fixture.components, body: 'Hello',
+      } });
+      await removeUnavailableTemplate({ id: stored.id });
+      await removeUnavailableTemplate({ id: stored.id });
+      assert.ok(!(await state()).templates.some(t => t.id === stored.id));
+      const mock = globalThis.fetch;
+      try {
+        globalThis.fetch = async () => Response.json({ data: [] });
+        await sync();
+        assert.ok(!(await state()).templates.some(t => t.id === stored.id));
+        globalThis.fetch = async () => Response.json({ data: [fixture] });
+        await sync();
+        assert.equal((await state()).templates.find(t => t.id === stored.id)?.status, 'APPROVED');
+      } finally {
+        globalThis.fetch = mock;
+      }
+    });
   } finally {
     globalThis.fetch=originalFetch;
     if(client)await client.$disconnect();

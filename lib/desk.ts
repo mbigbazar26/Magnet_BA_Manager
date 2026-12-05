@@ -72,7 +72,7 @@ export async function state() {
   const [contacts, groups, templates, messages, consentSettings] = await Promise.all([
     db.contact.findMany({ include:{groups:{include:{group:true}}}, orderBy:{ name:'asc' } }),
     db.contactGroup.findMany({include:{_count:{select:{contacts:true}}},orderBy:{name:'asc'}}),
-    db.template.findMany({ orderBy:[{name:'asc'},{language:'asc'}] }),
+    db.template.findMany({ where: { status: { not: 'REMOVED' } }, orderBy:[{name:'asc'},{language:'asc'}] }),
     recentMessages(),
     db.consentSettings.findUnique({where:{id:'main'}}),
   ]);
@@ -194,8 +194,19 @@ export async function sync() {
   }
   await db.$transaction([
     ...rows.map(saveTemplate),
-    db.template.updateMany({where:{updatedAt:{lt:start},metaId:{notIn:rows.map(t=>t.id)}},data:{status:'UNAVAILABLE'}}),
+    db.template.updateMany({where:{updatedAt:{lt:start},metaId:{notIn:rows.map(t=>t.id)},status:{not:'REMOVED'}},data:{status:'UNAVAILABLE'}}),
   ]);
+}
+
+export async function removeUnavailableTemplate(input: Input) {
+  const id = field(input.id, 'template ID', 64);
+  const result = await db.template.updateMany({
+    where: { id, status: 'UNAVAILABLE' },
+    data: { status: 'REMOVED' },
+  });
+  if (result.count) return;
+  const template = await db.template.findUniqueOrThrow({ where: { id }, select: { status: true } });
+  if (template.status !== 'REMOVED') throw new DeskError('Only unavailable templates can be removed.', 409);
 }
 
 export async function submitTemplate(input: Input) {
@@ -213,7 +224,7 @@ export async function submitTemplate(input: Input) {
   if (imageHandle && category !== 'MARKETING') throw new DeskError('Image upload is available for marketing templates.');
   const components: Component[] = [...(imageHandle ? [{type:'HEADER',format:'IMAGE',example:{header_handle:[imageHandle]}}] : []),{type:'BODY',text:body,...(count ? {example:{body_text:[examples]}} : {})}];
   const existing = await db.template.findUnique({where:{name_language:{name,language}}});
-  if (existing && existing.status !== 'UNAVAILABLE') throw new DeskError('A template with this name and language already exists.',409);
+  if (existing && !['UNAVAILABLE', 'REMOVED'].includes(existing.status)) throw new DeskError('A template with this name and language already exists.',409);
   const response = await graph<{id:string;status?:string;category?:string}>(credentials().accountId + '/message_templates', {name,language,category,components});
   if (!response.id) throw new DeskError('Meta did not return a template ID. Sync templates before trying again.',502);
   await saveTemplate({id:response.id,name,language,category:response.category || category,components,status:response.status || 'PENDING'});
