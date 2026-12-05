@@ -230,7 +230,8 @@ export async function submitTemplate(input: Input) {
   await saveTemplate({id:response.id,name,language,category:response.category || category,components,status:response.status || 'PENDING'});
 }
 
-type GroupSend = { run: { id: string; campaignNumber: number | null }; windowExpiresAt?: number };
+const marketingRetryDelay = 24 * 60 * 60 * 1000;
+type GroupSend = { run: { id: string; campaignNumber: number | null }; windowExpiresAt?: number; retryId?: string };
 
 export async function send(input: Input, groupSend?: GroupSend) {
   const config = credentials();
@@ -279,10 +280,19 @@ export async function send(input: Input, groupSend?: GroupSend) {
         campaign: campaignRelation(campaign, t.id),
       },
     });
+    const retryId = groupSend?.retryId;
+    if (retryId) {
+      await tx.$queryRaw`SELECT id FROM "Message" WHERE id = ${retryId} FOR UPDATE`;
+      const original = await tx.message.findUnique({ where: { id: retryId } });
+      if (t.category !== 'MARKETING' || !original || original.phone !== recipient.phone
+        || original.campaignNumber !== run.campaignNumber || original.purpose !== purpose
+        || original.campaignAttempt !== 0 || original.status !== 'failed' || original.errorCode !== '131049'
+        || Date.now() - original.updatedAt.getTime() < marketingRetryDelay) throw new CampaignRecipientExists();
+    }
     return tx.message.create({
       data: {
         requestId, phone: recipient.phone, direction: 'OUT', body, status: 'submitting', purpose, consentRequest,
-        sendRunId: run.id, campaignNumber: run.campaignNumber,
+        sendRunId: run.id, campaignNumber: run.campaignNumber, campaignAttempt: retryId ? 1 : 0,
       },
       select: { id: true, phone: true, createdAt: true },
     });
@@ -290,7 +300,7 @@ export async function send(input: Input, groupSend?: GroupSend) {
   let outbound: Awaited<ReturnType<typeof recordAttempt>>;
   try {
     // Claim the phone number in the database before calling Meta.
-    outbound = groupSend ? await recordAttempt(db) : await db.$transaction(recordAttempt);
+    outbound = groupSend && !groupSend.retryId ? await recordAttempt(db) : await db.$transaction(recordAttempt);
   } catch (error) {
     if (isCampaignRecipientConflict(error)) throw new CampaignRecipientExists();
     throw error;
@@ -380,12 +390,28 @@ async function groupAudience(input: Input, includeExperimentRecipients: boolean)
     }
   }
   const total = members.length + additions.size;
+  const retryMarketingLimit = input.retryMarketingLimit === true;
+  if (retryMarketingLimit && (typeof campaign !== 'number' || template.category !== 'MARKETING')) {
+    throw new DeskError('Choose an existing campaign for a marketing template to include 131049 retries.', 409);
+  }
+  const retries = new Map<string, string>();
   let campaignSkipped = 0;
   if (typeof campaign === 'number' && candidates.size) {
-    const previousAttempts = await db.message.findMany({ where: { campaignNumber: campaign }, select: { phone: true } });
-    const attemptedPhones = new Set(previousAttempts.map(message => message.phone));
+    const previousAttempts = await db.message.findMany({
+      where: { campaignNumber: campaign },
+      select: { id: true, phone: true, purpose: true, campaignAttempt: true, status: true, errorCode: true, updatedAt: true },
+      orderBy: { campaignAttempt: 'asc' },
+    });
+    const latestAttempts = new Map(previousAttempts.map(message => [message.phone, message]));
+    const cutoff = Date.now() - marketingRetryDelay;
     for (const [id, contact] of candidates) {
-      if (!attemptedPhones.has(contact.phone)) continue;
+      const attempt = latestAttempts.get(contact.phone);
+      if (!attempt) continue;
+      if (retryMarketingLimit && attempt.campaignAttempt === 0 && attempt.purpose === purpose
+        && attempt.status === 'failed' && attempt.errorCode === '131049' && attempt.updatedAt.getTime() <= cutoff) {
+        retries.set(id, attempt.id);
+        continue;
+      }
       candidates.delete(id);
       additions.delete(id);
       campaignSkipped++;
@@ -410,15 +436,15 @@ async function groupAudience(input: Input, includeExperimentRecipients: boolean)
     });
     const invited = new Set(earlierInvitations.map(message => message.phone));
     for (const [id, contact] of candidates) {
-      if (invited.has(contact.phone) && candidates.delete(id)) invitationSkipped++;
+      if (!retries.has(id) && invited.has(contact.phone) && candidates.delete(id)) invitationSkipped++;
     }
   }
   const eligible = [...candidates.values()].sort((a, b) => a.name.localeCompare(b.name) || a.phone.localeCompare(b.phone));
-  return { group, template, campaign, eligible, windows, added: additions.size, deferred, campaignSkipped, invitationSkipped, total, skipped: total - eligible.length };
+  return { group, template, campaign, eligible, windows, retries, added: additions.size, deferred, campaignSkipped, invitationSkipped, total, skipped: total - eligible.length };
 }
 
 function audienceReference(audience: Awaited<ReturnType<typeof groupAudience>>) {
-  const recipients = audience.eligible.map(contact => contact.id).sort();
+  const recipients = audience.eligible.map(contact => [contact.id, audience.retries.get(contact.id) ?? null]).sort();
   return createHash('sha256').update(JSON.stringify([audience.group.id, audience.template.id, audience.campaign, recipients])).digest('hex');
 }
 
@@ -431,6 +457,7 @@ export async function previewGroupAudience(input: Input) {
     deferred: audience.deferred,
     campaignSkipped: audience.campaignSkipped,
     ...(audience.invitationSkipped ? { invitationSkipped: audience.invitationSkipped } : {}),
+    ...(input.retryMarketingLimit === true ? { marketingRetries: audience.retries.size } : {}),
     ...(input.campaign === 'auto' ? { automaticCampaign: audience.campaign } : {}),
   };
 }
@@ -443,7 +470,7 @@ export async function sendGroup(input:Input) {
   }
   const includeExperimentRecipients = input.includeExperimentRecipients === true;
   const audience = await groupAudience(input, includeExperimentRecipients);
-  const { group, template, campaign, eligible, windows, total, skipped, campaignSkipped } = audience;
+  const { group, template, campaign, eligible, windows, retries, total, skipped, campaignSkipped } = audience;
   if ((includeExperimentRecipients || campaign !== null) && input.audienceReference !== audienceReference(audience)) {
     throw new DeskError('The eligible audience changed. Review the recipients again before sending.', 409);
   }
@@ -472,7 +499,7 @@ export async function sendGroup(input:Input) {
   for (const recipient of eligible) {
     try {
       await send({...input,contactId:recipient.id,requestId:recipientRequestId(batchId,recipient.id)},
-        { run, windowExpiresAt: windows.get(recipient.id) });
+        { run, windowExpiresAt: windows.get(recipient.id), retryId: retries.get(recipient.id) });
       sent++;
     } catch (error) {
       if (error instanceof CampaignRecipientExists) additionalSkips++;

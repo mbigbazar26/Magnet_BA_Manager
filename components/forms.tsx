@@ -128,7 +128,8 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
   const [sent,setSent]=useState(false), [reviewed,setReviewed]=useState(false);
   const [campaign,setCampaign]=useState("auto");
   const [includeExperimentRecipients, setIncludeExperimentRecipients] = useState(false);
-  const [audience, setAudience] = useState<{reference:string;eligible:number;added:number;deferred:number;campaignSkipped:number;invitationSkipped?:number;automaticCampaign?:number|"new"} | null>(null);
+  const [retryMarketingLimit, setRetryMarketingLimit] = useState(false);
+  const [audience, setAudience] = useState<{reference:string;eligible:number;added:number;deferred:number;campaignSkipped:number;invitationSkipped?:number;marketingRetries?:number;automaticCampaign?:number|"new"} | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [audienceError, setAudienceError] = useState("");
   const [sendReportId, setSendReportId] = useState("");
@@ -147,6 +148,8 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
   const configured=state.setup.hasToken&&!!state.setup.phoneNumberId&&!!state.setup.accountId;
   const canIncludeExperimentRecipients = recipientType === "group" && !!group && purpose === "STANDARD" && template?.category === "MARKETING";
   const useExperimentAudience = canIncludeExperimentRecipients && includeExperimentRecipients;
+  const canRetryMarketingLimit = recipientType === "group" && !!group && template?.category === "MARKETING" && !!campaign && campaign !== "new";
+  const retryMarketing = canRetryMarketingLimit && retryMarketingLimit;
   const reviewGroupAudience = recipientType === "group" && (useExperimentAudience || !!campaign || (purpose === "OPT_IN" && group?.systemKey === "PENDING"));
   const targetReady=recipientType==="contact"?!!contact:!!group&&(useExperimentAudience||eligibleGroupMembers.length>0);
   const ready=configured && targetReady && !!template && (!template.imageHeader||!!image) && values.every(v=>v.trim());
@@ -162,7 +165,7 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
         const response = await fetch("/api/desk/preview-send-audience", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ groupId, templateId, purpose, campaign: campaign || undefined, includeExperimentRecipients: useExperimentAudience }),
+          body: JSON.stringify({ groupId, templateId, purpose, campaign: campaign || undefined, includeExperimentRecipients: useExperimentAudience, retryMarketingLimit: retryMarketing }),
         });
         if (response.status === 401 || response.redirected) {
           window.location.assign("/login");
@@ -188,7 +191,7 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
         ? await run("send",{contactId,templateId,purpose,parameters:values,requestId:requestId.current,imageId:imageId.current,campaign:campaign||undefined},"Send request recorded. Check Messages for its status.")
         : await run("send-group",{
           groupId,templateId,purpose,parameters:values,batchId:requestId.current,imageId:imageId.current,
-          includeExperimentRecipients:useExperimentAudience,audienceReference:audience?.reference,campaign:campaign||undefined,
+          includeExperimentRecipients:useExperimentAudience,retryMarketingLimit:retryMarketing,audienceReference:audience?.reference,campaign:campaign||undefined,
         },"Group send finished.");
       if(result) setSent(true);
       else if (reviewGroupAudience) { setReviewed(false); setAudience(null); }
@@ -196,22 +199,22 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
   }
   return <div className="compose-grid"><form onSubmit={submit} className="panel form-card">
     <div className="card-head"><h2>Message details</h2></div>
-    <label>Message purpose<select value={purpose} disabled={locked} onChange={e=>{const next=e.target.value as 'STANDARD'|'OPT_IN';setPurpose(next);reset();setCampaign("auto");setIncludeExperimentRecipients(false);setContact('');setGroup('');setTemplate(next==='OPT_IN'?state.consentSettings?.templateId||'':'');setParams([]);setImage(null);}}><option value="STANDARD">Offers / normal template (opted-in contacts)</option><option value="OPT_IN">Initial opt-in request (before offers consent)</option></select></label>
+    <label>Message purpose<select value={purpose} disabled={locked} onChange={e=>{const next=e.target.value as 'STANDARD'|'OPT_IN';setPurpose(next);reset();setRetryMarketingLimit(false);setCampaign("auto");setIncludeExperimentRecipients(false);setContact('');setGroup('');setTemplate(next==='OPT_IN'?state.consentSettings?.templateId||'':'');setParams([]);setImage(null);}}><option value="STANDARD">Offers / normal template (opted-in contacts)</option><option value="OPT_IN">Initial opt-in request (before offers consent)</option></select></label>
     {purpose==='OPT_IN'&&<div className="hint">This mode uses the initial opt-in template configured in Templates. Awaiting contacts can receive it before opting in; contacts who explicitly opted out are skipped. Use contacts who have agreed to be contacted.</div>}
     {!configured&&<div className="hint">Connect your Meta account to send. <button className="link" type="button" onClick={()=>go("Setup")}>Open setup</button></div>}
-    <label>Send to<select value={recipientType} onChange={e=>{reset();setIncludeExperimentRecipients(false);setRecipientType(e.target.value as "contact"|"group");setContact("");setGroup("");}} disabled={locked}><option value="contact">One contact</option><option value="group">A contact group</option></select></label>
+    <label>Send to<select value={recipientType} onChange={e=>{reset();setRetryMarketingLimit(false);setIncludeExperimentRecipients(false);setRecipientType(e.target.value as "contact"|"group");setContact("");setGroup("");}} disabled={locked}><option value="contact">One contact</option><option value="group">A contact group</option></select></label>
     {recipientType==="contact"?<>
       <label>Recipient<select value={contactId} onChange={e=>{reset();setContact(e.target.value);}} disabled={locked}><option value="">Choose a contact</option>{contacts.map(c=><option value={c.id} key={c.id}>{c.name} · {c.phone}</option>)}</select></label>
       {!contacts.length&&<small>No eligible contacts for this purpose. <button type="button" className="link" onClick={()=>go("Contacts")}>Contacts →</button></small>}
     </>:<>
-      <label>Recipient group<select value={groupId} onChange={e=>{reset();setIncludeExperimentRecipients(false);setGroup(e.target.value);}} disabled={locked}><option value="">Choose a group</option>{state.groups.map(g=><option value={g.id} key={g.id}>{g.name} ({g.contactCount??0})</option>)}</select></label>
+      <label>Recipient group<select value={groupId} onChange={e=>{reset();setRetryMarketingLimit(false);setIncludeExperimentRecipients(false);setGroup(e.target.value);}} disabled={locked}><option value="">Choose a group</option>{state.groups.map(g=><option value={g.id} key={g.id}>{g.name} ({g.contactCount??0})</option>)}</select></label>
       {group&&!reviewGroupAudience&&<div className="hint">This group has {groupMembers.length} contacts. {eligibleGroupMembers.length} {purpose==='OPT_IN'?'eligible':'opted-in'} contacts will receive the message; {groupMembers.length-eligibleGroupMembers.length} ineligible contacts will be skipped.</div>}
       {!state.groups.length&&<small>Create a contact group and assign contacts first. <button type="button" className="link" onClick={()=>go("Contacts")}>Open Contacts →</button></small>}
       {group&&!useExperimentAudience&&eligibleGroupMembers.length===0&&<small>This group has no eligible contacts for this message purpose.</small>}
     </>}
-    <label>Approved template<select value={templateId} onChange={e=>{reset();setCampaign("auto");setIncludeExperimentRecipients(false);setTemplate(e.target.value);setParams([]);}} disabled={locked}><option value="">Choose a template</option>{templates.map(t=><option key={t.id} value={t.id}>{t.name} · {t.language}</option>)}</select></label>
+    <label>Approved template<select value={templateId} onChange={e=>{reset();setCampaign("auto");setRetryMarketingLimit(false);setIncludeExperimentRecipients(false);setTemplate(e.target.value);setParams([]);}} disabled={locked}><option value="">Choose a template</option>{templates.map(t=><option key={t.id} value={t.id}>{t.name} · {t.language}</option>)}</select></label>
     {template && <CampaignPicker key={template.id} templateId={template.id} value={campaign}
-      disabled={locked} onChange={value => { reset(); setCampaign(value); }} />}
+      disabled={locked} onChange={value => { reset(); setRetryMarketingLimit(false); setCampaign(value); }} />}
     {canIncludeExperimentRecipients && <fieldset className="group-picker" disabled={locked}>
       <label className="check"><input type="checkbox" checked={includeExperimentRecipients} onChange={event => {
         reset();
@@ -220,6 +223,13 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
       <small>This can add opted-in contacts outside the selected group if they messaged your business in the last 24 hours.</small>
     </fieldset>}
     {template?.imageHeader&&<label>Message image<input type="file" accept="image/jpeg,image/png" disabled={locked} onChange={e=>{reset();setImage(e.target.files?.[0]||null);}} required /><small>Choose a JPEG or PNG image under 5 MB.</small></label>}
+    {canRetryMarketingLimit && <fieldset className="group-picker" disabled={locked}>
+      <label className="check"><input type="checkbox" checked={retryMarketingLimit} onChange={event => {
+        reset();
+        setRetryMarketingLimit(event.target.checked);
+      }} />Include 131049 marketing delivery limit retries</label>
+      <small>Allows one retry per eligible contact in this group and campaign after at least 24 hours.</small>
+    </fieldset>}
     {uploadError&&<p role="alert" className="error-text">{uploadError}</p>}
     {audienceError&&<p role="alert" className="error-text">{audienceError}</p>}
     {!templates.length && <small>
@@ -229,6 +239,7 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
     {values.map((v,i)=><label key={i}>Field {i+1}<input value={v} disabled={locked} onChange={e=>{reset();setParams(values.map((s,j)=>j===i?e.target.value:s));}} required /></label>)}
     {reviewGroupAudience && audience && !sent && !sending && <div className="hint" role="status">
       <strong>{audience.eligible} eligible recipients</strong>
+      {retryMarketing && <div>{audience.marketingRetries ?? 0} eligible 131049 retries included.</div>}
       {!!audience.invitationSkipped && <div>{audience.invitationSkipped} skipped because this opt-in template was already attempted.</div>}
       {audience.automaticCampaign === "new" && <div>A campaign number will be created when you confirm.</div>}
       {typeof audience.automaticCampaign === "number" && <div>Campaign #{audience.automaticCampaign} · {audience.campaignSkipped} previously attempted recipients skipped.</div>}

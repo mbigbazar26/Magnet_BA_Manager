@@ -71,6 +71,7 @@ model Message {
   sendRunId String?
   sendRun   SendRun? @relation(fields: [sendRunId], references: [id], onDelete: SetNull)
   campaignNumber Int?
+  campaignAttempt Int @default(0)
   campaign Campaign? @relation(fields: [campaignNumber], references: [number], onDelete: SetNull)
   purpose   String    @default("STANDARD")
   consentRequest Json?
@@ -79,7 +80,7 @@ model Message {
   @@index([phone, createdAt])
   @@index([createdAt])
   @@index([sendRunId])
-  @@unique([campaignNumber, phone])
+  @@unique([campaignNumber, phone, campaignAttempt])
 }
 
 model SendRun {

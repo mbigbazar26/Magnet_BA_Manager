@@ -621,6 +621,28 @@ test('contact import, sending eligibility and signed reply processing in a dispo
       assert.equal(reports.find(report => report.id === later.batchId).campaignSkipped, 1);
       assert.equal(reports.every(report => report.campaignNumber === campaign), true);
 
+      const retryInput = { ...base, groupId: groups[1].id, campaign, retryMarketingLimit: true };
+      const previewRetry = async () => (await post('preview-send-audience', retryInput)).json();
+      const originalAttempt = await db.message.findFirstOrThrow({ where: { campaignNumber: campaign, phone: first.phone } });
+      await db.message.update({ where: { id: originalAttempt.id }, data: { status: 'failed', errorCode: '131049' } });
+      assert.equal((await previewRetry()).marketingRetries, 0);
+      await db.message.update({
+        where: { id: originalAttempt.id }, data: { updatedAt: new Date(Date.now() - 25 * 3600000) },
+      });
+      const retryReview = await previewRetry();
+      assert.equal(retryReview.marketingRetries, 1);
+      assert.equal(retryReview.eligible, 1);
+      const retryCalls = graphCalls.length;
+      await Promise.all([1, 2].map(() => post('send-group', {
+        ...retryInput, batchId: randomUUID(), audienceReference: retryReview.reference,
+      })));
+      assert.deepEqual(graphCalls.slice(retryCalls).map(call => call.to), [first.phone.slice(1)]);
+      const history = await db.message.findMany({
+        where: { campaignNumber: campaign, phone: first.phone }, orderBy: { campaignAttempt: 'asc' },
+      });
+      assert.deepEqual(history.map(attempt => [attempt.campaignAttempt, attempt.status]), [[0, 'failed'], [1, 'accepted']]);
+      assert.equal((await previewRetry()).marketingRetries, 0);
+
       const another = await groupSend(groups[1].id, 'new');
       assert.equal(another.result.status, 200);
       assert.equal(another.eligible, 2);
