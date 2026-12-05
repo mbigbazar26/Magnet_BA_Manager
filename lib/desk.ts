@@ -5,6 +5,7 @@ import { credentials, DeskError, graph, GraphError, metaErrorCode, setup } from 
 import {BUILT_IN_OPT_IN, BUILT_IN_OPT_OUT, CONSENT_STATES, eligibleContact, indexedQuickReplies, replyWords, type ConsentStatus} from './consent';
 import { recordReachability, UNDELIVERABLE_CODE, UNREACHABLE_GROUP_KEY } from './whatsapp-reachability';
 import { experimentRecipients } from './experiment-recipients';
+import { campaignForTemplate, campaignRelation, CampaignRecipientExists, isCampaignRecipientConflict } from './campaigns';
 
 type Input = Record<string, unknown>;
 type TemplateButton = { type: string; text: string; url?: string };
@@ -218,7 +219,9 @@ export async function submitTemplate(input: Input) {
   await saveTemplate({id:response.id,name,language,category:response.category || category,components,status:response.status || 'PENDING'});
 }
 
-export async function send(input: Input, sendRunId?: string, windowExpiresAt?: number) {
+type GroupSend = { run: { id: string; campaignNumber: number | null }; windowExpiresAt?: number };
+
+export async function send(input: Input, groupSend?: GroupSend) {
   const config = credentials();
   const requestId = field(input.requestId,'send reference',40);
   if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId)) throw new DeskError('Invalid send reference.');
@@ -252,17 +255,34 @@ export async function send(input: Input, sendRunId?: string, windowExpiresAt?: n
     if (existing.phone === recipient.phone && existing.body === body && ['accepted','sent','delivered','read'].includes(existing.status)) return;
     throw new DeskError('This send was already recorded. Check Messages for its status.',409);
   }
+  const campaign = groupSend ? null : await campaignForTemplate(input.campaign, t.id);
+  const windowExpiresAt = groupSend?.windowExpiresAt;
   if (windowExpiresAt !== undefined && windowExpiresAt <= Date.now()) {
     throw new DeskError('The 24-hour WhatsApp window closed before submission.', 409);
   }
-  const outbound = await db.message.create({
-    data: {
-      requestId, phone: recipient.phone, direction: 'OUT', body, status: 'submitting', purpose, consentRequest,
-      sendRun: sendRunId
-        ? { connect: { id: sendRunId } }
-        : { create: { id: requestId, recipient: recipient.name, template: t.name, language: t.language, eligible: 1, skipped: 0 } },
-    },
-  });
+  async function recordAttempt(tx: Prisma.TransactionClient) {
+    const run = groupSend?.run ?? await tx.sendRun.create({
+      data: {
+        id: requestId, recipient: recipient.name, template: t.name, language: t.language, eligible: 1, skipped: 0,
+        campaign: campaignRelation(campaign, t.id),
+      },
+    });
+    return tx.message.create({
+      data: {
+        requestId, phone: recipient.phone, direction: 'OUT', body, status: 'submitting', purpose, consentRequest,
+        sendRunId: run.id, campaignNumber: run.campaignNumber,
+      },
+      select: { id: true, phone: true, createdAt: true },
+    });
+  }
+  let outbound: Awaited<ReturnType<typeof recordAttempt>>;
+  try {
+    // Claim the phone number in the database before calling Meta.
+    outbound = groupSend ? await recordAttempt(db) : await db.$transaction(recordAttempt);
+  } catch (error) {
+    if (isCampaignRecipientConflict(error)) throw new CampaignRecipientExists();
+    throw error;
+  }
   let metaId: string;
   try {
     const result = await graph<{messages?:{id:string}[]}>(config.phoneNumberId + '/messages', {
@@ -289,7 +309,7 @@ export async function send(input: Input, sendRunId?: string, windowExpiresAt?: n
       if (updated.count && e instanceof GraphError && !e.uncertain && e.code === UNDELIVERABLE_CODE) {
         await recordReachability(tx, outbound.phone, false, outbound.createdAt);
       }
-      if (!sendRunId) await tx.sendRun.update({ where: { id: requestId }, data: { finishedAt: new Date() } });
+      if (!groupSend) await tx.sendRun.update({ where: { id: requestId }, data: { finishedAt: new Date() } });
     });
     throw new DeskError(error,502);
   }
@@ -297,7 +317,7 @@ export async function send(input: Input, sendRunId?: string, windowExpiresAt?: n
   await db.$transaction([
     db.message.update({where:{id:outbound.id},data:{metaId}}),
     db.message.updateMany({where:{id:outbound.id,status:'submitting'},data:{status:'accepted'}}),
-    ...(!sendRunId ? [db.sendRun.update({ where: { id: requestId }, data: { finishedAt: new Date() } })] : []),
+    ...(!groupSend ? [db.sendRun.update({ where: { id: requestId }, data: { finishedAt: new Date() } })] : []),
   ]);
 }
 
@@ -320,10 +340,11 @@ async function groupAudience(input: Input, includeExperimentRecipients: boolean)
     : group.contacts.map(m=>m.contact);
   const purpose = input.purpose === 'OPT_IN' ? 'OPT_IN' : 'STANDARD';
   const template = await db.template.findUniqueOrThrow({ where: { id: field(input.templateId, 'template') } });
+  const campaign = await campaignForTemplate(input.campaign, template.id);
   const candidates = new Map(members.filter(contact => eligibleContact(contact, purpose))
     .map(({ id, name, phone }) => [id, { id, name, phone }]));
   const windows = new Map<string, number>();
-  let added = 0;
+  const additions = new Set<string>();
   let deferred = 0;
 
   if (includeExperimentRecipients) {
@@ -342,26 +363,39 @@ async function groupAudience(input: Input, includeExperimentRecipients: boolean)
       if (!candidates.has(contact.id)) {
         const { id, name, phone } = contact;
         candidates.set(id, { id, name, phone });
-        added++;
+        additions.add(id);
       }
     }
   }
+  const total = members.length + additions.size;
+  let campaignSkipped = 0;
+  if (typeof campaign === 'number' && candidates.size) {
+    const previousAttempts = await db.message.findMany({ where: { campaignNumber: campaign }, select: { phone: true } });
+    const attemptedPhones = new Set(previousAttempts.map(message => message.phone));
+    for (const [id, contact] of candidates) {
+      if (!attemptedPhones.has(contact.phone)) continue;
+      candidates.delete(id);
+      additions.delete(id);
+      campaignSkipped++;
+    }
+  }
   const eligible = [...candidates.values()].sort((a, b) => a.name.localeCompare(b.name) || a.phone.localeCompare(b.phone));
-  return { group, template, eligible, windows, added, deferred, skipped: members.length + added - eligible.length };
+  return { group, template, campaign, eligible, windows, added: additions.size, deferred, campaignSkipped, total, skipped: total - eligible.length };
 }
 
 function audienceReference(audience: Awaited<ReturnType<typeof groupAudience>>) {
   const recipients = audience.eligible.map(contact => contact.id).sort();
-  return createHash('sha256').update(JSON.stringify([audience.group.id, audience.template.id, recipients])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([audience.group.id, audience.template.id, audience.campaign, recipients])).digest('hex');
 }
 
-export async function previewExperimentAudience(input: Input) {
-  const audience = await groupAudience(input, true);
+export async function previewGroupAudience(input: Input) {
+  const audience = await groupAudience(input, input.includeExperimentRecipients === true);
   return {
     reference: audienceReference(audience),
     eligible: audience.eligible.length,
     added: audience.added,
     deferred: audience.deferred,
+    campaignSkipped: audience.campaignSkipped,
   };
 }
 
@@ -373,26 +407,43 @@ export async function sendGroup(input:Input) {
   }
   const includeExperimentRecipients = input.includeExperimentRecipients === true;
   const audience = await groupAudience(input, includeExperimentRecipients);
-  const { group, template, eligible, windows, skipped } = audience;
-  if (includeExperimentRecipients && input.audienceReference !== audienceReference(audience)) {
+  const { group, template, campaign, eligible, windows, total, skipped, campaignSkipped } = audience;
+  if ((includeExperimentRecipients || campaign !== null) && input.audienceReference !== audienceReference(audience)) {
     throw new DeskError('The eligible audience changed. Review the recipients again before sending.', 409);
   }
   if (!eligible.length) throw new DeskError('This send has no eligible contacts for the selected message purpose.',409);
-  const created = await db.sendRun.createMany({
-    data: { id: batchId, recipient: group.name, template: template.name, language: template.language, eligible: eligible.length, skipped },
-    skipDuplicates: true,
-  });
-  if (!created.count) return { alreadyRecorded: true };
-  let sent=0,failed=0;
+  let run;
+  try {
+    run = await db.sendRun.create({
+      data: {
+        id: batchId, recipient: group.name, template: template.name, language: template.language,
+        eligible: eligible.length, skipped, campaignSkipped, campaign: campaignRelation(campaign, template.id),
+      },
+      select: { id: true, campaignNumber: true },
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002'
+      && await db.sendRun.findUnique({ where: { id: batchId }, select: { id: true } })) return { alreadyRecorded: true };
+    throw error;
+  }
+  let sent=0,failed=0,additionalSkips=0;
   for (const recipient of eligible) {
     try {
-      await send({...input,contactId:recipient.id,requestId:recipientRequestId(batchId,recipient.id)}, batchId, windows.get(recipient.id));
+      await send({...input,contactId:recipient.id,requestId:recipientRequestId(batchId,recipient.id)},
+        { run, windowExpiresAt: windows.get(recipient.id) });
       sent++;
-    } catch {
-      failed++;
+    } catch (error) {
+      if (error instanceof CampaignRecipientExists) additionalSkips++;
+      else failed++;
     }
   }
-  await db.sendRun.update({ where: { id: batchId }, data: { finishedAt: new Date() } });
-  return {groupName:group.name,total:eligible.length+skipped,eligible:eligible.length,sent,failed,skipped};
+  await db.sendRun.update({
+    where: { id: batchId },
+    data: {
+      finishedAt: new Date(), eligible: { decrement: additionalSkips },
+      skipped: { increment: additionalSkips }, campaignSkipped: { increment: additionalSkips },
+    },
+  });
+  return {groupName:group.name,total,eligible:eligible.length-additionalSkips,sent,failed,skipped:skipped+additionalSkips};
 }
 

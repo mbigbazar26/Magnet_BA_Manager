@@ -20,9 +20,10 @@ function ReportDetails({ report }: { report: SendReport }) {
     { label: "Unconfirmed", count: report.unconfirmed },
     { label: report.finishedAt ? "Not submitted" : "No submission recorded", count: report.unsubmitted },
     { label: "Skipped", count: report.skipped },
+    ...(report.campaignNumber === null ? [] : [{ label: "Already attempted (of skipped)", count: report.campaignSkipped }]),
   ];
   return <>
-    <small>{report.recipient} · {report.template} ({report.language}) · {dateTime.format(new Date(report.createdAt))}</small>
+    <small>{report.campaignNumber !== null && <strong>Campaign #{report.campaignNumber} · </strong>}{report.recipient} · {report.template} ({report.language}) · {dateTime.format(new Date(report.createdAt))}</small>
     <dl className="delivery-counts">
       {stats.map(({ label, count }) => <div key={label}><dt>{label}</dt><dd>{count}</dd></div>)}
     </dl>
@@ -45,11 +46,16 @@ export function SendReports({ sendId, submitting, openMessages }: {
 }) {
   const [reports, setReports] = useState<SendReport[] | null>(null);
   const [selectedId, setSelectedId] = useState("");
+  const [campaignInput, setCampaignInput] = useState("");
+  const [campaignFilter, setCampaignFilter] = useState("");
   const [error, setError] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
-    const url = "/api/desk/send-reports" + (sendId ? "?id=" + encodeURIComponent(sendId) : "");
+    const query = new URLSearchParams();
+    if (sendId) query.set("id", sendId);
+    if (campaignFilter) query.set("campaign", campaignFilter);
+    const url = "/api/desk/send-reports?" + query.toString();
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       if (document.visibilityState === "visible") {
@@ -73,7 +79,7 @@ export function SendReports({ sendId, submitting, openMessages }: {
     }
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [sendId]);
+  }, [sendId, campaignFilter]);
 
   const report = reports?.find(entry => entry.id === selectedId) ?? reports?.[0];
   return <section className={sendId ? "delivery-report send-activity" : "delivery-report panel padded"}>
@@ -81,11 +87,28 @@ export function SendReports({ sendId, submitting, openMessages }: {
       {sendId ? <h3>Delivery report</h3> : <h2>Delivery reports</h2>}
       {openMessages && <button type="button" className="link" onClick={openMessages}>Open Messages →</button>}
     </div>
+    {!sendId && <form className="actions" onSubmit={event => {
+      event.preventDefault();
+      if (campaignInput === campaignFilter) return;
+      setSelectedId("");
+      setReports(null);
+      setCampaignFilter(campaignInput);
+    }}>
+      <input type="number" min={1} max={2147483647} value={campaignInput} aria-label="Campaign number"
+        placeholder="Campaign number" onChange={event => setCampaignInput(event.target.value)} />
+      <button type="submit" className="secondary">Filter reports</button>
+      {campaignFilter && <button type="button" className="link" onClick={() => {
+        setSelectedId("");
+        setReports(null);
+        setCampaignInput("");
+        setCampaignFilter("");
+      }}>Clear filter</button>}
+    </form>}
     {error && <small role="status">Couldn’t refresh the delivery report. Retrying.</small>}
-    {!error && !report && <small role="status">{submitting || reports === null ? "Waiting for the send to be recorded…" : sendId ? "No report was recorded for this send." : "Reports appear here for new sends from Messaging Desk."}</small>}
+    {!error && !report && <small role="status">{submitting || reports === null ? "Loading reports…" : sendId ? "No report was recorded for this send." : campaignFilter ? "No sends found for this campaign number." : "Reports appear here for new sends from Messaging Desk."}</small>}
     {!sendId && report && <label>Recent sends<select value={report.id} onChange={event => setSelectedId(event.target.value)}>
       {reports?.map(entry => <option key={entry.id} value={entry.id}>
-        {dateTime.format(new Date(entry.createdAt))} · {entry.recipient} · {entry.template}
+        {entry.campaignNumber !== null && `Campaign #${entry.campaignNumber} · `}{dateTime.format(new Date(entry.createdAt))} · {entry.recipient} · {entry.template}
       </option>)}
     </select></label>}
     {report && <ReportDetails report={report} />}

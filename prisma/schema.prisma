@@ -54,6 +54,7 @@ model Template {
   components Json
   updatedAt  DateTime @updatedAt
   consentSettings ConsentSettings[]
+  campaigns Campaign[]
   @@unique([name, language])
 }
 
@@ -69,6 +70,8 @@ model Message {
   errorCode String?
   sendRunId String?
   sendRun   SendRun? @relation(fields: [sendRunId], references: [id], onDelete: SetNull)
+  campaignNumber Int?
+  campaign Campaign? @relation(fields: [campaignNumber], references: [number], onDelete: SetNull)
   purpose   String    @default("STANDARD")
   consentRequest Json?
   createdAt DateTime  @default(now())
@@ -76,6 +79,7 @@ model Message {
   @@index([phone, createdAt])
   @@index([createdAt])
   @@index([sendRunId])
+  @@unique([campaignNumber, phone])
 }
 
 model SendRun {
@@ -87,8 +91,22 @@ model SendRun {
   skipped     Int
   createdAt   DateTime  @default(now())
   finishedAt  DateTime?
+  campaignNumber Int?
+  campaign    Campaign? @relation(fields: [campaignNumber], references: [number], onDelete: SetNull)
+  campaignSkipped Int @default(0)
   messages    Message[]
   @@index([createdAt])
+  @@index([campaignNumber, createdAt])
+}
+
+model Campaign {
+  number     Int      @id @default(autoincrement())
+  templateId String?
+  template   Template? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  createdAt  DateTime @default(now())
+  sends      SendRun[]
+  messages   Message[]
+  @@index([templateId, number])
 }
 
 model ConsentSettings {

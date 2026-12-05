@@ -13,9 +13,9 @@ export type SendReport = Omit<SendRun, 'createdAt' | 'finishedAt'> & {
   failures: { code: string | null; count: number }[];
 };
 
-export async function sendReports(id?: string) {
+export async function sendReports(id?: string, campaignNumber?: number) {
   const runs = await db.sendRun.findMany({
-    where: id ? { id } : undefined,
+    where: { id, campaignNumber },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: id ? 1 : 30,
   });

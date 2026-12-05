@@ -535,7 +535,7 @@ test('contact import, sending eligibility and signed reply processing in a dispo
       const preview = await request('preview-experiment-audience', input);
       assert.equal(preview.status, 200);
       const { reference, ...counts } = await preview.json();
-      assert.deepEqual(counts, { eligible: 3, added: 1, deferred: 1 });
+      assert.deepEqual(counts, { eligible: 3, added: 1, deferred: 1, campaignSkipped: 0 });
       const outgoing = { ...input, batchId: randomUUID(), includeExperimentRecipients: true, audienceReference: reference };
       const attempts = graphCalls.length;
       // Opening a new window after review requires a fresh confirmation.
@@ -551,6 +551,72 @@ test('contact import, sending eligibility and signed reply processing in a dispo
       assert.deepEqual(graphCalls.slice(attempts).map(call => call.to).sort(), [regular, member, extra].map(c => c.phone.slice(1)).sort());
       assert.equal((await completed.json()).skipped, 1);
       assert.equal(await db.contactGroupMembership.count({ where: { groupId: group.id, contactId: extra.id } }), 0);
+    });
+    await t.test('campaigns retain one send attempt per phone across overlapping batches and concurrent single sends', async () => {
+      const { GET, POST } = await import('../app/api/desk/[action]/route.ts');
+      const { makeSession } = await import('../lib/auth.ts');
+      const origin = 'http://127.0.0.1:3000';
+      const headers = { host: '127.0.0.1:3000', origin, cookie: 'desk_session=' + makeSession(), 'content-type': 'application/json' };
+      const post = (action, body) => POST(new Request(origin + '/api/desk/' + action, {
+        method: 'POST', headers, body: JSON.stringify(body),
+      }), { params: Promise.resolve({ action }) });
+      const get = (action, query) => GET(new Request(origin + '/api/desk/' + action + '?' + query, { headers }),
+        { params: Promise.resolve({ action }) });
+      const groups = await Promise.all(['Campaign first batch', 'Campaign second batch'].map(name => db.contactGroup.create({ data: { name } })));
+      async function member(index, groupIds) {
+        return db.contact.create({ data: {
+          name: 'Campaign recipient ' + index, phone: '+91987654700' + index,
+          consent: true, consentStatus: 'OPTED_IN',
+          groups: { create: groupIds.map(groupId => ({ groupId })) },
+        } });
+      }
+      const first = await member(0, [groups[0].id, groups[1].id]);
+      const second = await member(1, [groups[1].id]);
+      const concurrent = await member(2, []);
+      const base = { templateId: template.id, parameters: [] };
+      async function groupSend(groupId, campaign) {
+        const input = { ...base, groupId, campaign, batchId: randomUUID() };
+        const preview = await post('preview-send-audience', input);
+        assert.equal(preview.status, 200);
+        const { reference, eligible, campaignSkipped } = await preview.json();
+        const result = await post('send-group', { ...input, audienceReference: reference });
+        return { eligible, campaignSkipped, result, batchId: input.batchId };
+      }
+      const callsBefore = graphCalls.length;
+      const original = await groupSend(groups[0].id, 'new');
+      assert.equal(original.result.status, 200);
+      const [originalReport] = await (await get('send-reports', 'id=' + original.batchId)).json();
+      const campaign = originalReport.campaignNumber;
+      assert.ok(campaign > 0);
+      const choices = await (await get('campaigns', 'templateId=' + template.id)).json();
+      assert.ok(choices.some(choice => choice.number === campaign));
+      const later = await groupSend(groups[1].id, campaign);
+      assert.equal(later.result.status, 200);
+      assert.equal(later.eligible, 1);
+      assert.equal(later.campaignSkipped, 1);
+      assert.deepEqual(graphCalls.slice(callsBefore).map(call => call.to), [first.phone.slice(1), second.phone.slice(1)]);
+
+      const parallel = await Promise.all([1, 2].map(() => post('send', {
+        ...base, campaign, contactId: concurrent.id, requestId: randomUUID(),
+      })));
+      assert.deepEqual(parallel.map(response => response.status).sort(), [200, 409]);
+      const duplicate = parallel.find(response => response.status === 409);
+      assert.match((await duplicate.json()).error, /already has a send attempt/);
+      assert.equal(graphCalls.filter(call => call.to === concurrent.phone.slice(1)).length, 1);
+      const reports = await (await get('send-reports', 'campaign=' + campaign)).json();
+      assert.equal(reports.length, 3);
+      assert.equal(reports.find(report => report.id === later.batchId).campaignSkipped, 1);
+      assert.equal(reports.every(report => report.campaignNumber === campaign), true);
+
+      const another = await groupSend(groups[1].id, 'new');
+      assert.equal(another.result.status, 200);
+      assert.equal(another.eligible, 2);
+      assert.equal(another.campaignSkipped, 0);
+      const [newReport] = await (await get('send-reports', 'id=' + another.batchId)).json();
+      assert.notEqual(newReport.campaignNumber, campaign);
+
+      const other = await db.template.findUniqueOrThrow({ where: { name_language: { name: 'different', language: 'en_US' } } });
+      assert.equal((await post('preview-send-audience', { groupId: groups[1].id, templateId: other.id, campaign })).status, 409);
     });
   } finally {
     globalThis.fetch=originalFetch;

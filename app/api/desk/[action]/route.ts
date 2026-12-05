@@ -1,8 +1,9 @@
 import { Prisma } from '@prisma/client';
 import { isAuthorized, isSameOrigin } from '@/lib/auth';
-import { contact, createGroup, deleteContact, deleteGroup, previewExperimentAudience, recentMessages, saveConsentSettings, send, sendGroup, state, submitTemplate, sync } from '@/lib/desk';
+import { contact, createGroup, deleteContact, deleteGroup, previewGroupAudience, recentMessages, saveConsentSettings, send, sendGroup, state, submitTemplate, sync } from '@/lib/desk';
 import { credentials, DeskError, graph } from '@/lib/meta';
 import { sendReports } from '@/lib/send-reports';
+import { campaignNumber, listCampaigns } from '@/lib/campaigns';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -27,12 +28,19 @@ export async function GET(req: Request, ctx: Context) {
   const { action } = await ctx.params;
   try {
     if (action === 'messages') return reply(await recentMessages());
+    if (action === 'campaigns') {
+      const templateId = new URL(req.url).searchParams.get('templateId');
+      if (!templateId || templateId.length > 64) throw new DeskError('Choose a valid template.');
+      return reply(await listCampaigns(templateId));
+    }
     if (action === 'send-reports') {
-      const id = new URL(req.url).searchParams.get('id');
+      const params = new URL(req.url).searchParams;
+      const id = params.get('id');
       if (id !== null && !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) {
         throw new DeskError('Invalid send reference.');
       }
-      return reply(await sendReports(id ?? undefined));
+      const campaign = params.get('campaign');
+      return reply(await sendReports(id ?? undefined, campaign === null ? undefined : campaignNumber(campaign)));
     }
     if (action === 'state') return reply(await state());
     return reply({error:'Unknown endpoint.'},404);
@@ -58,7 +66,8 @@ export async function POST(req: Request, ctx: Context) {
       case 'templates': await submitTemplate(input); break;
       case 'send': await send(input); break;
       case 'send-group': return reply(await sendGroup(input));
-      case 'preview-experiment-audience': return reply(await previewExperimentAudience(input));
+      case 'preview-experiment-audience': return reply(await previewGroupAudience({...input, includeExperimentRecipients: true}));
+      case 'preview-send-audience': return reply(await previewGroupAudience(input));
       case 'sync': await sync(); break;
       case 'check': {
         const config = credentials();
