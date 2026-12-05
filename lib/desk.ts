@@ -5,7 +5,7 @@ import { credentials, DeskError, graph, GraphError, metaErrorCode, setup } from 
 import {BUILT_IN_OPT_IN, BUILT_IN_OPT_OUT, CONSENT_STATES, eligibleContact, indexedQuickReplies, replyWords, type ConsentStatus} from './consent';
 import { recordReachability, UNDELIVERABLE_CODE, UNREACHABLE_GROUP_KEY } from './whatsapp-reachability';
 import { experimentRecipients } from './experiment-recipients';
-import { campaignForTemplate, campaignRelation, CampaignRecipientExists, isCampaignRecipientConflict } from './campaigns';
+import { campaignForTemplate, campaignRelation, CampaignRecipientExists, isCampaignRecipientConflict, lockCampaignTemplate } from './campaigns';
 
 type Input = Record<string, unknown>;
 type TemplateButton = { type: string; text: string; url?: string };
@@ -266,12 +266,13 @@ export async function send(input: Input, groupSend?: GroupSend) {
     if (existing.phone === recipient.phone && existing.body === body && ['accepted','sent','delivered','read'].includes(existing.status)) return;
     throw new DeskError('This send was already recorded. Check Messages for its status.',409);
   }
-  const campaign = groupSend ? null : await campaignForTemplate(input.campaign, t.id);
   const windowExpiresAt = groupSend?.windowExpiresAt;
   if (windowExpiresAt !== undefined && windowExpiresAt <= Date.now()) {
     throw new DeskError('The 24-hour WhatsApp window closed before submission.', 409);
   }
   async function recordAttempt(tx: Prisma.TransactionClient) {
+    if (!groupSend) await lockCampaignTemplate(tx, input.campaign, t.id);
+    const campaign = groupSend ? null : await campaignForTemplate(input.campaign, t.id, tx);
     const run = groupSend?.run ?? await tx.sendRun.create({
       data: {
         id: requestId, recipient: recipient.name, template: t.name, language: t.language, eligible: 1, skipped: 0,
@@ -407,6 +408,7 @@ export async function previewGroupAudience(input: Input) {
     added: audience.added,
     deferred: audience.deferred,
     campaignSkipped: audience.campaignSkipped,
+    ...(input.campaign === 'auto' ? { automaticCampaign: audience.campaign } : {}),
   };
 }
 
@@ -425,12 +427,18 @@ export async function sendGroup(input:Input) {
   if (!eligible.length) throw new DeskError('This send has no eligible contacts for the selected message purpose.',409);
   let run;
   try {
-    run = await db.sendRun.create({
-      data: {
-        id: batchId, recipient: group.name, template: template.name, language: template.language,
-        eligible: eligible.length, skipped, campaignSkipped, campaign: campaignRelation(campaign, template.id),
-      },
-      select: { id: true, campaignNumber: true },
+    run = await db.$transaction(async tx => {
+      await lockCampaignTemplate(tx, input.campaign, template.id);
+      if (input.campaign === 'auto' && await campaignForTemplate('auto', template.id, tx) !== campaign) {
+        throw new DeskError('The active campaign changed. Review the recipients again before sending.', 409);
+      }
+      return tx.sendRun.create({
+        data: {
+          id: batchId, recipient: group.name, template: template.name, language: template.language,
+          eligible: eligible.length, skipped, campaignSkipped, campaign: campaignRelation(campaign, template.id),
+        },
+        select: { id: true, campaignNumber: true },
+      });
     });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002'

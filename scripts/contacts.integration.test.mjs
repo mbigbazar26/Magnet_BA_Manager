@@ -583,14 +583,14 @@ test('contact import, sending eligibility and signed reply processing in a dispo
         return { eligible, campaignSkipped, result, batchId: input.batchId };
       }
       const callsBefore = graphCalls.length;
-      const original = await groupSend(groups[0].id, 'new');
+      const original = await groupSend(groups[0].id, 'auto');
       assert.equal(original.result.status, 200);
       const [originalReport] = await (await get('send-reports', 'id=' + original.batchId)).json();
       const campaign = originalReport.campaignNumber;
       assert.ok(campaign > 0);
       const choices = await (await get('campaigns', 'templateId=' + template.id)).json();
       assert.ok(choices.some(choice => choice.number === campaign));
-      const later = await groupSend(groups[1].id, campaign);
+      const later = await groupSend(groups[1].id, 'auto');
       assert.equal(later.result.status, 200);
       assert.equal(later.eligible, 1);
       assert.equal(later.campaignSkipped, 1);
@@ -617,6 +617,11 @@ test('contact import, sending eligibility and signed reply processing in a dispo
 
       const other = await db.template.findUniqueOrThrow({ where: { name_language: { name: 'different', language: 'en_US' } } });
       assert.equal((await post('preview-send-audience', { groupId: groups[1].id, templateId: other.id, campaign })).status, 409);
+      const firstAutomatic = await Promise.all([1, 2].map(() => post('send', {
+        ...base, templateId: other.id, campaign: 'auto', contactId: concurrent.id, requestId: randomUUID(),
+      })));
+      assert.deepEqual(firstAutomatic.map(response => response.status).sort(), [200, 409]);
+      assert.equal(await db.campaign.count({ where: { templateId: other.id } }), 1);
     });
     await t.test('only unavailable templates can be removed and sync restores them when Meta lists them again', async () => {
       const { removeUnavailableTemplate, sync } = await import('../lib/desk.ts');

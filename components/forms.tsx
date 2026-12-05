@@ -111,6 +111,7 @@ function CampaignPicker({templateId, value, onChange, disabled}: {
   }, [templateId]);
   return <label>Campaign number
     <select value={value} disabled={disabled} onChange={event => onChange(event.target.value)}>
+      <option value="auto">Automatic · latest campaign for this template</option>
       <option value="">No campaign</option>
       <option value="new">Create a new campaign</option>
       {campaigns.map(campaign => <option key={campaign.number} value={campaign.number}>
@@ -125,9 +126,9 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
   const [purpose,setPurpose]=useState<'STANDARD'|'OPT_IN'>('STANDARD');
   const [recipientType,setRecipientType]=useState<"contact"|"group">("contact"),[contactId,setContact] = useState(""),[groupId,setGroup] = useState(""), [templateId,setTemplate] = useState(""), [parameters,setParams] = useState<string[]>([]);
   const [sent,setSent]=useState(false), [reviewed,setReviewed]=useState(false);
-  const [campaign,setCampaign]=useState("");
+  const [campaign,setCampaign]=useState("auto");
   const [includeExperimentRecipients, setIncludeExperimentRecipients] = useState(false);
-  const [audience, setAudience] = useState<{reference:string;eligible:number;added:number;deferred:number;campaignSkipped:number} | null>(null);
+  const [audience, setAudience] = useState<{reference:string;eligible:number;added:number;deferred:number;campaignSkipped:number;automaticCampaign?:number|"new"} | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [audienceError, setAudienceError] = useState("");
   const [sendReportId, setSendReportId] = useState("");
@@ -195,7 +196,7 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
   }
   return <div className="compose-grid"><form onSubmit={submit} className="panel form-card">
     <div className="card-head"><h2>Message details</h2></div>
-    <label>Message purpose<select value={purpose} disabled={locked} onChange={e=>{const next=e.target.value as 'STANDARD'|'OPT_IN';setPurpose(next);reset();setCampaign("");setIncludeExperimentRecipients(false);setContact('');setGroup('');setTemplate(next==='OPT_IN'?state.consentSettings?.templateId||'':'');setParams([]);setImage(null);}}><option value="STANDARD">Offers / normal template (opted-in contacts)</option><option value="OPT_IN">Initial opt-in request (before offers consent)</option></select></label>
+    <label>Message purpose<select value={purpose} disabled={locked} onChange={e=>{const next=e.target.value as 'STANDARD'|'OPT_IN';setPurpose(next);reset();setCampaign("auto");setIncludeExperimentRecipients(false);setContact('');setGroup('');setTemplate(next==='OPT_IN'?state.consentSettings?.templateId||'':'');setParams([]);setImage(null);}}><option value="STANDARD">Offers / normal template (opted-in contacts)</option><option value="OPT_IN">Initial opt-in request (before offers consent)</option></select></label>
     {purpose==='OPT_IN'&&<div className="hint">This mode uses the initial opt-in template configured in Templates. Awaiting contacts can receive it before opting in; contacts who explicitly opted out are skipped. Use contacts who have agreed to be contacted.</div>}
     {!configured&&<div className="hint">Connect your Meta account to send. <button className="link" type="button" onClick={()=>go("Setup")}>Open setup</button></div>}
     <label>Send to<select value={recipientType} onChange={e=>{reset();setIncludeExperimentRecipients(false);setRecipientType(e.target.value as "contact"|"group");setContact("");setGroup("");}} disabled={locked}><option value="contact">One contact</option><option value="group">A contact group</option></select></label>
@@ -208,7 +209,7 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
       {!state.groups.length&&<small>Create a contact group and assign contacts first. <button type="button" className="link" onClick={()=>go("Contacts")}>Open Contacts →</button></small>}
       {group&&!useExperimentAudience&&eligibleGroupMembers.length===0&&<small>This group has no eligible contacts for this message purpose.</small>}
     </>}
-    <label>Approved template<select value={templateId} onChange={e=>{reset();setCampaign("");setIncludeExperimentRecipients(false);setTemplate(e.target.value);setParams([]);}} disabled={locked}><option value="">Choose a template</option>{templates.map(t=><option key={t.id} value={t.id}>{t.name} · {t.language}</option>)}</select></label>
+    <label>Approved template<select value={templateId} onChange={e=>{reset();setCampaign("auto");setIncludeExperimentRecipients(false);setTemplate(e.target.value);setParams([]);}} disabled={locked}><option value="">Choose a template</option>{templates.map(t=><option key={t.id} value={t.id}>{t.name} · {t.language}</option>)}</select></label>
     {template && <CampaignPicker key={template.id} templateId={template.id} value={campaign}
       disabled={locked} onChange={value => { reset(); setCampaign(value); }} />}
     {canIncludeExperimentRecipients && <fieldset className="group-picker" disabled={locked}>
@@ -228,7 +229,9 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
     {values.map((v,i)=><label key={i}>Field {i+1}<input value={v} disabled={locked} onChange={e=>{reset();setParams(values.map((s,j)=>j===i?e.target.value:s));}} required /></label>)}
     {reviewGroupAudience && audience && !sent && !sending && <div className="hint" role="status">
       <strong>{audience.eligible} eligible recipients</strong>
-      {campaign && campaign !== "new" && <div>Already attempted in campaign #{campaign}: {audience.campaignSkipped}. These contacts will be skipped.</div>}
+      {audience.automaticCampaign === "new" && <div>A campaign number will be created when you confirm.</div>}
+      {typeof audience.automaticCampaign === "number" && <div>Campaign #{audience.automaticCampaign} · {audience.campaignSkipped} previously attempted recipients skipped.</div>}
+      {campaign && campaign !== "new" && campaign !== "auto" && <div>Already attempted in campaign #{campaign}: {audience.campaignSkipped}. These contacts will be skipped.</div>}
       {useExperimentAudience && <div>Added outside the group: {audience.added}. Skipped in the group due to a closed 24-hour window: {audience.deferred}.</div>}
     </div>}
     {reviewed&&!reviewGroupAudience&&!sent&&!sending&&<div className="hint">{recipientType==="contact"?<>Send this WhatsApp message to <strong>{contact?.name}</strong> at {contact?.phone}?</>:<>Send this WhatsApp message to <strong>{eligibleGroupMembers.length} {purpose==='OPT_IN'?'eligible':'opted-in'} contacts</strong> in “{group?.name}”?</>}</div>}

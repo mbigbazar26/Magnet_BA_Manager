@@ -10,12 +10,25 @@ export function campaignNumber(raw: unknown) {
   return number;
 }
 
-export async function campaignForTemplate(raw: unknown, templateId: string): Promise<number | 'new' | null> {
+export async function campaignForTemplate(raw: unknown, templateId: string, client: Prisma.TransactionClient = db): Promise<number | 'new' | null> {
   if (raw == null || raw === 'new') return raw === 'new' ? 'new' : null;
+  if (raw === 'auto') {
+    const latest = await client.campaign.findFirst({
+      where: { templateId }, orderBy: { number: 'desc' }, select: { number: true },
+    });
+    return latest?.number ?? 'new';
+  }
   const number = campaignNumber(raw);
-  const existing = await db.campaign.findUnique({ where: { number, templateId }, select: { number: true } });
+  const existing = await client.campaign.findUnique({ where: { number, templateId }, select: { number: true } });
   if (!existing) throw new DeskError('Choose a campaign for this message template.', 409);
   return number;
+}
+
+export async function lockCampaignTemplate(tx: Prisma.TransactionClient, choice: unknown, templateId: string) {
+  if (choice === 'auto' || choice === 'new') {
+    // Serialize campaign selection and creation for concurrent sends of this template.
+    await tx.$queryRaw`SELECT id FROM "Template" WHERE id = ${templateId} FOR UPDATE`;
+  }
 }
 
 export function campaignRelation(campaign: number | 'new' | null, templateId: string): Prisma.CampaignCreateNestedOneWithoutSendsInput | undefined {
