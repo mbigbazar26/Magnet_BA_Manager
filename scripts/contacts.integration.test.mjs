@@ -242,8 +242,21 @@ test('contact import, sending eligibility and signed reply processing in a dispo
       }
       await assert.rejects(sendGroup({groupId:optedOut.id,batchId:randomUUID(),templateId:template.id,parameters:[],purpose:'OPT_IN'}),/no eligible contacts/);
       assert.equal(graphCalls.length,before);
-      const initial=await sendGroup({groupId:awaiting.id,batchId:randomUUID(),templateId:template.id,parameters:[],purpose:'OPT_IN'});
+      const legacyRecipient = await db.contact.create({data:{name:'Earlier invitation',phone:'+919876543224'}});
+      await db.message.create({data:{
+        direction:'OUT',phone:legacyRecipient.phone,body:template.body,purpose:'OPT_IN',status:'delivered',
+      }});
+      const { previewGroupAudience } = await import('../lib/desk.ts');
+      const invitation = {groupId:awaiting.id,templateId:template.id,parameters:[],purpose:'OPT_IN'};
+      const reviewed = await previewGroupAudience(invitation);
+      assert.ok(reviewed.invitationSkipped >= 1);
+      const initial=await sendGroup({...invitation,batchId:randomUUID()});
       assert.ok(initial.sent>0,'awaiting contacts can receive the configured initial request');
+      assert.ok(!graphCalls.slice(before).some(call => call.to === legacyRecipient.phone.slice(1)));
+      const again = await previewGroupAudience(invitation);
+      assert.equal(again.eligible, 0);
+      assert.equal(again.invitationSkipped, reviewed.invitationSkipped + initial.sent);
+      await db.contact.delete({where:{id:legacyRecipient.id}});
       const fromDb=await db.contact.findMany({include:{groups:{include:{group:true}}}});
       for(const c of fromDb)assert.deepEqual(c.groups.filter(m=>m.group.systemKey).map(m=>m.group.systemKey),[c.consentStatus]);
     });

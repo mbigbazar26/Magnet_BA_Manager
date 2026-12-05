@@ -128,7 +128,7 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
   const [sent,setSent]=useState(false), [reviewed,setReviewed]=useState(false);
   const [campaign,setCampaign]=useState("auto");
   const [includeExperimentRecipients, setIncludeExperimentRecipients] = useState(false);
-  const [audience, setAudience] = useState<{reference:string;eligible:number;added:number;deferred:number;campaignSkipped:number;automaticCampaign?:number|"new"} | null>(null);
+  const [audience, setAudience] = useState<{reference:string;eligible:number;added:number;deferred:number;campaignSkipped:number;invitationSkipped?:number;automaticCampaign?:number|"new"} | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [audienceError, setAudienceError] = useState("");
   const [sendReportId, setSendReportId] = useState("");
@@ -147,7 +147,7 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
   const configured=state.setup.hasToken&&!!state.setup.phoneNumberId&&!!state.setup.accountId;
   const canIncludeExperimentRecipients = recipientType === "group" && !!group && purpose === "STANDARD" && template?.category === "MARKETING";
   const useExperimentAudience = canIncludeExperimentRecipients && includeExperimentRecipients;
-  const reviewGroupAudience = recipientType === "group" && (useExperimentAudience || !!campaign);
+  const reviewGroupAudience = recipientType === "group" && (useExperimentAudience || !!campaign || (purpose === "OPT_IN" && group?.systemKey === "PENDING"));
   const targetReady=recipientType==="contact"?!!contact:!!group&&(useExperimentAudience||eligibleGroupMembers.length>0);
   const ready=configured && targetReady && !!template && (!template.imageHeader||!!image) && values.every(v=>v.trim());
   const locked = busy || sent || uploading || reviewing;
@@ -229,6 +229,7 @@ export function Compose({state,run,busy,sending,go}:{state:DeskState;run:Action;
     {values.map((v,i)=><label key={i}>Field {i+1}<input value={v} disabled={locked} onChange={e=>{reset();setParams(values.map((s,j)=>j===i?e.target.value:s));}} required /></label>)}
     {reviewGroupAudience && audience && !sent && !sending && <div className="hint" role="status">
       <strong>{audience.eligible} eligible recipients</strong>
+      {!!audience.invitationSkipped && <div>{audience.invitationSkipped} skipped because this opt-in template was already attempted.</div>}
       {audience.automaticCampaign === "new" && <div>A campaign number will be created when you confirm.</div>}
       {typeof audience.automaticCampaign === "number" && <div>Campaign #{audience.automaticCampaign} · {audience.campaignSkipped} previously attempted recipients skipped.</div>}
       {campaign && campaign !== "new" && campaign !== "auto" && <div>Already attempted in campaign #{campaign}: {audience.campaignSkipped}. These contacts will be skipped.</div>}

@@ -391,8 +391,30 @@ async function groupAudience(input: Input, includeExperimentRecipients: boolean)
       campaignSkipped++;
     }
   }
+  let invitationSkipped = 0;
+  if (purpose === 'OPT_IN' && automaticStatus === 'PENDING' && candidates.size) {
+    // Older messages have no template reference. Use an exact, unique static body
+    // only for records already identified as opt-in invitations.
+    const legacyMatch = Boolean(template.body) && parameterCount(template.body) === 0
+      && await db.template.count({ where: { body: template.body } }) === 1;
+    const earlierInvitations = await db.message.findMany({
+      where: {
+        direction: 'OUT', purpose: 'OPT_IN',
+        OR: [
+          { sendRun: { template: template.name, language: template.language } },
+          ...(legacyMatch ? [{ sendRunId: null, body: template.body }] : []),
+        ],
+      },
+      distinct: ['phone'],
+      select: { phone: true },
+    });
+    const invited = new Set(earlierInvitations.map(message => message.phone));
+    for (const [id, contact] of candidates) {
+      if (invited.has(contact.phone) && candidates.delete(id)) invitationSkipped++;
+    }
+  }
   const eligible = [...candidates.values()].sort((a, b) => a.name.localeCompare(b.name) || a.phone.localeCompare(b.phone));
-  return { group, template, campaign, eligible, windows, added: additions.size, deferred, campaignSkipped, total, skipped: total - eligible.length };
+  return { group, template, campaign, eligible, windows, added: additions.size, deferred, campaignSkipped, invitationSkipped, total, skipped: total - eligible.length };
 }
 
 function audienceReference(audience: Awaited<ReturnType<typeof groupAudience>>) {
@@ -408,6 +430,7 @@ export async function previewGroupAudience(input: Input) {
     added: audience.added,
     deferred: audience.deferred,
     campaignSkipped: audience.campaignSkipped,
+    ...(audience.invitationSkipped ? { invitationSkipped: audience.invitationSkipped } : {}),
     ...(input.campaign === 'auto' ? { automaticCampaign: audience.campaign } : {}),
   };
 }
